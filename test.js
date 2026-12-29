@@ -1,35 +1,52 @@
-// End-to-end check against a running server: `npm start` in one terminal, `npm test` in another.
-// Creates its own uniquely named users, so it can be re-run safely.
+// End-to-end checks against a running server: `npm start` in one terminal, `npm test` in another.
+// Creates its own uniquely named users and memes, so it can be re-run safely.
+// Needs the rate limit above ~40 per 15 min: run the server with AUTH_RATE_LIMIT=1000 for repeated runs.
+// The session-expiry test edits forum.db directly, so it runs only when that file is next to server.js.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const sharp = require('sharp');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
+const DB_FILE = path.join(__dirname, 'forum.db');
 const suffix = Math.random().toString(36).slice(2, 8);
-// 1x1 PNG
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
-async function call(method, path, { body, cookie, form } = {}) {
+async function call(method, route, { body, cookie, form } = {}) {
   const headers = {};
   if (cookie) headers.Cookie = cookie;
   let payload;
   if (form) payload = form;
   else if (body) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
-  const res = await fetch(BASE + path, { method, headers, body: payload });
+  const res = await fetch(BASE + route, { method, headers, body: payload });
   const sid = (res.headers.get('set-cookie') || '').match(/sid=([a-f0-9]{64})/);
-  const data = await res.json().catch(() => null);
-  return { status: res.status, data, cookie: sid ? `sid=${sid[1]}` : null };
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { data = text; }
+  return { status: res.status, data, cookie: sid ? `sid=${sid[1]}` : null, res };
+}
+
+function imageForm(buf, type = 'image/png', name = 'a.png', caption) {
+  const f = new FormData();
+  f.append('image', new Blob([buf], { type }), name);
+  if (caption !== undefined) f.append('caption', caption);
+  return f;
 }
 
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
+const skip = (name, fn) => tests.push({ name, fn, skip: true });
 
 const alice = { nickname: 'Alice', userId: `alice_${suffix}`, password: 'secret1' };
 const bob = { nickname: 'Bob', userId: `bob_${suffix}`, password: 'secret2' };
-let aliceCookie, bobCookie, memeId;
+let aliceCookie, bobCookie, memeId, memeFile;
 
-test('register creates accounts and logs in', async () => {
+// ---- accounts ----
+test('register creates accounts, returns nickname and 4-hex tag, logs in', async () => {
   const a = await call('POST', '/api/register', { body: alice });
   assert.equal(a.status, 200);
   assert.equal(a.data.nickname, 'Alice');
+  assert.match(a.data.tag, /^[0-9a-f]{4}$/);
   assert.ok(a.cookie, 'session cookie set');
   aliceCookie = a.cookie;
   const b = await call('POST', '/api/register', { body: bob });
@@ -37,108 +54,217 @@ test('register creates accounts and logs in', async () => {
   bobCookie = b.cookie;
 });
 
-test('register rejects duplicate user id, short password, bad user id', async () => {
+test('register rejects duplicate user id, short/long password, bad user id, empty nickname', async () => {
   assert.equal((await call('POST', '/api/register', { body: alice })).status, 409);
   assert.equal((await call('POST', '/api/register', { body: { ...alice, userId: 'x' + suffix, password: '123' } })).status, 400);
+  assert.equal((await call('POST', '/api/register', { body: { ...alice, userId: 'y' + suffix, password: 'a'.repeat(201) } })).status, 400);
   assert.equal((await call('POST', '/api/register', { body: { ...alice, userId: 'has space' } })).status, 400);
+  assert.equal((await call('POST', '/api/register', { body: { ...alice, userId: 'z' + suffix, nickname: '\u200B\u200B  ' } })).status, 400);
 });
 
-test('login works with right password, fails with wrong one', async () => {
-  const ok = await call('POST', '/api/login', { body: { userId: alice.userId, password: alice.password } });
-  assert.equal(ok.status, 200);
+test('user ids are case-insensitive: ALICE login matches alice', async () => {
+  const r = await call('POST', '/api/login', { body: { userId: alice.userId.toUpperCase(), password: alice.password } });
+  assert.equal(r.status, 200);
+});
+
+test('nickname is cleaned: zero-width and control chars removed, full-width normalised', async () => {
+  const weird = await call('POST', '/api/register', { body: { nickname: 'Zero\u200Bwidth\u0007', userId: 'w' + suffix, password: 'secret1' } });
+  assert.equal(weird.data.nickname, 'Zerowidth');
+  const wide = await call('POST', '/api/register', { body: { nickname: 'Ａｌｉｃｅ', userId: 'v' + suffix, password: 'secret1' } });
+  assert.equal(wide.data.nickname, 'Alice');
+});
+
+test('same nickname is allowed for different accounts (tags tell them apart)', async () => {
+  const dup = await call('POST', '/api/register', { body: { nickname: 'Alice', userId: 'dupe' + suffix, password: 'secret1' } });
+  assert.equal(dup.status, 200);
+  assert.match(dup.data.tag, /^[0-9a-f]{4}$/);
+});
+
+test('login: right password ok, wrong password and unknown user 401', async () => {
+  assert.equal((await call('POST', '/api/login', { body: { userId: alice.userId, password: alice.password } })).status, 200);
   assert.equal((await call('POST', '/api/login', { body: { userId: alice.userId, password: 'nope123' } })).status, 401);
+  assert.equal((await call('POST', '/api/login', { body: { userId: 'nobody' + suffix, password: 'nope123' } })).status, 401);
 });
 
-test('login response and feed never leak user id', async () => {
-  const feed = await call('GET', '/api/memes');
-  assert.equal(feed.status, 200);
-  assert.ok(!JSON.stringify(feed.data).includes(alice.userId));
+test('account locks after 5 wrong passwords, even for the right password; other accounts unaffected', async () => {
+  const lock = { nickname: 'Lock', userId: `lock_${suffix}`, password: 'secret3' };
+  await call('POST', '/api/register', { body: lock });
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await call('POST', '/api/login', { body: { userId: lock.userId, password: 'wrong123' } })).status, 401);
+  }
+  const blocked = await call('POST', '/api/login', { body: { userId: lock.userId, password: lock.password } });
+  assert.equal(blocked.status, 429);
+  assert.equal((await call('POST', '/api/login', { body: { userId: bob.userId, password: bob.password } })).status, 200);
+});
+
+test('/api/me returns nickname and tag, never the user id', async () => {
   const me = await call('GET', '/api/me', { cookie: aliceCookie });
   assert.equal(me.data.nickname, 'Alice');
+  assert.match(me.data.tag, /^[0-9a-f]{4}$/);
   assert.equal(me.data.userId, undefined);
+  assert.equal((await call('GET', '/api/me')).data, null);
 });
 
 test('guests cannot post, react or comment', async () => {
-  const form = new FormData();
-  form.append('image', new Blob([PNG], { type: 'image/png' }), 'a.png');
-  assert.equal((await call('POST', '/api/memes', { form })).status, 401);
+  assert.equal((await call('POST', '/api/memes', { form: imageForm(PNG) })).status, 401);
   assert.equal((await call('PUT', '/api/memes/1/react', { body: { emoji: '😂' } })).status, 401);
   assert.equal((await call('POST', '/api/memes/1/comments', { body: { body: 'hi' } })).status, 401);
 });
 
-test('post meme: image accepted, non-image rejected', async () => {
-  const good = new FormData();
-  good.append('image', new Blob([PNG], { type: 'image/png' }), 'a.png');
-  good.append('caption', 'first!');
-  const r = await call('POST', '/api/memes', { form: good, cookie: aliceCookie });
+// ---- uploads ----
+test('upload: valid png accepted and served as an image', async () => {
+  const r = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'a.png', 'first!'), cookie: aliceCookie });
   assert.equal(r.status, 200);
   memeId = r.data.id;
-
-  const bad = new FormData();
-  bad.append('image', new Blob(['<script>x</script>'], { type: 'text/html' }), 'x.html');
-  assert.equal((await call('POST', '/api/memes', { form: bad, cookie: aliceCookie })).status, 400);
+  const feed = await call('GET', '/api/memes');
+  memeFile = feed.data.find((x) => x.id === memeId).file;
+  const served = await fetch(BASE + memeFile);
+  assert.equal(served.status, 200);
+  assert.match(served.headers.get('content-type'), /^image\/png/);
 });
 
-test('post meme: over 5 MB rejected', async () => {
-  const big = new FormData();
-  big.append('image', new Blob([Buffer.alloc(5 * 1024 * 1024 + 1)], { type: 'image/png' }), 'big.png');
+test('upload: EXIF metadata is stripped by re-encoding', async () => {
+  const withExif = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#ff0000' } })
+    .png()
+    .withExif({ IFD0: { Copyright: 'SECRETMARK' } })
+    .toBuffer();
+  assert.ok(withExif.includes('SECRETMARK'), 'test image really carries the marker');
+  const r = await call('POST', '/api/memes', { form: imageForm(withExif), cookie: aliceCookie });
+  assert.equal(r.status, 200);
+  const feed = await call('GET', '/api/memes');
+  const file = feed.data.find((x) => x.id === r.data.id).file;
+  const served = Buffer.from(await (await fetch(BASE + file)).arrayBuffer());
+  assert.equal(served.includes('SECRETMARK'), false);
+});
+
+test('upload: text labelled as image/png is rejected (content check)', async () => {
+  const r = await call('POST', '/api/memes', { form: imageForm(Buffer.from('<script>x</script>'), 'image/png'), cookie: aliceCookie });
+  assert.equal(r.status, 400);
+  assert.match(r.data.error, /not a valid image/);
+});
+
+test('upload: wrong mime type rejected', async () => {
+  const r = await call('POST', '/api/memes', { form: imageForm(Buffer.from('<b>x</b>'), 'text/html', 'x.html'), cookie: aliceCookie });
+  assert.equal(r.status, 400);
+});
+
+test('upload: over 5 MB rejected', async () => {
+  const big = imageForm(Buffer.alloc(5 * 1024 * 1024 + 1), 'image/png', 'big.png');
   assert.equal((await call('POST', '/api/memes', { form: big, cookie: aliceCookie })).status, 400);
 });
 
-test('feed shows the meme with nickname and empty reactions', async () => {
+test('upload: two files in one request rejected', async () => {
+  const f = new FormData();
+  f.append('image', new Blob([PNG], { type: 'image/png' }), 'a.png');
+  f.append('image', new Blob([PNG], { type: 'image/png' }), 'b.png');
+  assert.equal((await call('POST', '/api/memes', { form: f, cookie: aliceCookie })).status, 400);
+});
+
+test('upload: no file rejected', async () => {
+  const f = new FormData();
+  f.append('caption', 'no image here');
+  assert.equal((await call('POST', '/api/memes', { form: f, cookie: aliceCookie })).status, 400);
+});
+
+test('feed: meme shows caption, nickname, tag and empty reactions', async () => {
   const feed = await call('GET', '/api/memes');
   const m = feed.data.find((x) => x.id === memeId);
   assert.ok(m, 'meme in feed');
   assert.equal(m.nickname, 'Alice');
+  assert.match(m.tag, /^[0-9a-f]{4}$/);
   assert.equal(m.caption, 'first!');
   assert.deepEqual(m.reactions, {});
   assert.equal(m.mine, null);
+  assert.equal(m.user_id, undefined);
 });
 
+test('feed: sort=top puts the most reacted meme first', async () => {
+  const second = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'b.png', 'second'), cookie: bobCookie });
+  await call('PUT', `/api/memes/${second.data.id}/react`, { body: { emoji: '🔥' }, cookie: aliceCookie });
+  const top = await call('GET', '/api/memes?sort=top');
+  assert.equal(top.data[0].id, second.data.id);
+});
+
+// ---- reactions ----
 test('reactions: add, switch, toggle off', async () => {
   const react = (cookie, emoji) => call('PUT', `/api/memes/${memeId}/react`, { body: { emoji }, cookie });
-  const count = async (cookie) => (await call('GET', '/api/memes', { cookie })).data.find((x) => x.id === memeId);
+  const state = async (cookie) => (await call('GET', '/api/memes', { cookie })).data.find((x) => x.id === memeId);
 
   assert.equal((await react(bobCookie, '😂')).status, 200);
-  let m = await count(bobCookie);
+  let m = await state(bobCookie);
   assert.equal(m.reactions['😂'], 1);
   assert.equal(m.mine, '😂');
 
   await react(bobCookie, '👍');
-  m = await count(bobCookie);
+  m = await state(bobCookie);
   assert.equal(m.reactions['😂'] || 0, 0);
   assert.equal(m.reactions['👍'], 1);
 
   await react(bobCookie, '👍');
-  m = await count(bobCookie);
+  m = await state(bobCookie);
   assert.equal(m.reactions['👍'] || 0, 0);
   assert.equal(m.mine, null);
 });
 
-test('reactions: unknown emoji rejected, missing meme 404', async () => {
+test('reactions: unknown emoji 400, missing meme 404, bad id 404', async () => {
   assert.equal((await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: '🤖' }, cookie: bobCookie })).status, 400);
   assert.equal((await call('PUT', '/api/memes/999999999/react', { body: { emoji: '😂' }, cookie: bobCookie })).status, 404);
+  assert.equal((await call('PUT', '/api/memes/abc/react', { body: { emoji: '😂' }, cookie: bobCookie })).status, 404);
 });
 
-test('comments: post, list, empty rejected', async () => {
+// ---- comments ----
+test('comments: post, list with nickname#tag, empty rejected', async () => {
   const c = await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'lol ' + suffix }, cookie: bobCookie });
   assert.equal(c.status, 200);
   const list = await call('GET', `/api/memes/${memeId}/comments`);
   assert.equal(list.data.length, 1);
   assert.equal(list.data[0].nickname, 'Bob');
+  assert.match(list.data[0].tag, /^[0-9a-f]{4}$/);
   assert.equal(list.data[0].body, 'lol ' + suffix);
   assert.equal((await call('POST', `/api/memes/${memeId}/comments`, { body: { body: '   ' }, cookie: bobCookie })).status, 400);
 });
 
+test('comments: long body truncated to 500 chars', async () => {
+  await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'x'.repeat(900) }, cookie: bobCookie });
+  const list = await call('GET', `/api/memes/${memeId}/comments`);
+  assert.equal(list.data.at(-1).body.length, 500);
+});
+
+test('comments: missing meme 404 for read and write', async () => {
+  assert.equal((await call('GET', '/api/memes/999999999/comments')).status, 404);
+  assert.equal((await call('POST', '/api/memes/999999999/comments', { body: { body: 'hi' }, cookie: bobCookie })).status, 404);
+});
+
+// ---- sessions ----
 test('logout ends the session', async () => {
   await call('POST', '/api/logout', { cookie: aliceCookie });
-  const me = await call('GET', '/api/me', { cookie: aliceCookie });
-  assert.equal(me.data, null);
+  assert.equal((await call('GET', '/api/me', { cookie: aliceCookie })).data, null);
 });
+
+test('malformed JSON body gets 400, not 500', async () => {
+  const res = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{bad' });
+  assert.equal(res.status, 400);
+});
+
+if (fs.existsSync(DB_FILE)) {
+  test('expired session is rejected', async () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const login = await call('POST', '/api/login', { body: { userId: bob.userId, password: bob.password } });
+    assert.equal((await call('GET', '/api/me', { cookie: login.cookie })).data.nickname, 'Bob');
+    const db = new DatabaseSync(DB_FILE);
+    db.prepare('UPDATE sessions SET expires = 0 WHERE token = ?').run(login.cookie.slice(4));
+    db.close();
+    assert.equal((await call('GET', '/api/me', { cookie: login.cookie })).data, null);
+  });
+} else {
+  skip('expired session is rejected (skipped: forum.db not found next to server.js)', async () => {});
+}
 
 (async () => {
   let failed = 0;
+  let skipped = 0;
   for (const t of tests) {
+    if (t.skip) { skipped++; console.log(`skip ${t.name}`); continue; }
     try {
       await t.fn();
       console.log(`ok   ${t.name}`);
@@ -147,6 +273,7 @@ test('logout ends the session', async () => {
       console.log(`FAIL ${t.name}\n     ${err.message.split('\n').slice(0, 4).join('\n     ')}`);
     }
   }
-  console.log(`\n${tests.length - failed}/${tests.length} passed`);
+  const ran = tests.length - skipped;
+  console.log(`\n${ran - failed}/${ran} passed${skipped ? `, ${skipped} skipped` : ''}`);
   process.exit(failed ? 1 : 0);
 })();
