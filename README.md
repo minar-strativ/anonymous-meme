@@ -13,6 +13,7 @@ A small internal meme board. Users create an account with a nickname, user ID an
 - **Notifications:** the 🔔 button lists replies to your comments and comments that `@mention` you. A badge shows unread items.
 - **Dark mode:** the 🌙 button switches themes. The choice is remembered in the browser and starts from your system setting.
 - **Guests** can browse, but must log in to post, react, comment or see notifications.
+- **Moderation:** authors can delete their own posts and comments. Admins can delete anything. Deleting a post also deletes its comments; deleting a comment also deletes its replies. Uploaded files are removed from disk.
 - **Sessions** last 30 days. Login locks an account for 15 minutes after 5 wrong passwords.
 
 ## Tech stack
@@ -58,6 +59,16 @@ PORT=8080 npm start          # macOS / Linux
 set PORT=8080 && npm start   # Windows (cmd)
 $env:PORT=8080; npm start    # Windows (PowerShell)
 ```
+
+### Admins
+
+Admins can delete any post or comment. List their user IDs when you start the server:
+
+```bash
+ADMIN_USER_IDS=moderator1,moderator2 npm start    # macOS / Linux
+```
+
+The account must already exist: register it first, then restart with the variable set.
 
 ### Resetting all data
 
@@ -159,6 +170,8 @@ anonymous-meme/
 | GET | `/api/memes/:id/comments` | no | Comments on a meme, flat, each with `id`, `parent_id`, `image`, `reactions` and `mine` |
 | POST | `/api/memes/:id/comments` | yes | Multipart or JSON: `body`, `parentId` (optional), `image` (optional file) |
 | PUT | `/api/comments/:id/react` | yes | `{ emoji }`, toggles or switches the reaction on a comment |
+| DELETE | `/api/memes/:id` | author or admin | Deletes the post, its comments and their files |
+| DELETE | `/api/comments/:id` | author or admin | Deletes the comment, its replies and their images |
 | GET | `/api/notifications` | yes | Replies to your comments and comments that mention you (`@nickname#tag`), newest 30 |
 
 Rules:
@@ -191,7 +204,7 @@ Rules:
 
 This is built for an internal trial. Before exposing it outside the office, add:
 
-- Moderation: deleting memes or comments (and their uploaded files), reporting, and admin accounts
+- Reporting: users can't flag content for an admin to review yet
 - Password reset (no email is collected, so a forgotten password means a lost account)
 - A "log out everywhere" option, which needs a password-change endpoint first
 - HTTPS. The session cookie is not marked `Secure` yet, so it only works safely over HTTPS

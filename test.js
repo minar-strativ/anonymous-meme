@@ -350,6 +350,58 @@ test('pagination: 10 per page, pages do not overlap, bad or out-of-range page is
   assert.equal((await call('GET', '/api/memes?page=abc')).data.page, 1);
 });
 
+// ---- moderation (after pagination: deletes remove rows, so they go near the end) ----
+test('delete meme: only the author can; deleting removes the post and its file', async () => {
+  const up = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'del.png', 'to delete'), cookie: aliceCookie });
+  const id = up.data.id;
+  const find = async (cookie) => (await call('GET', '/api/memes?sort=new', { cookie })).data.memes.find((m) => m.id === id);
+  const mine = await find(aliceCookie);
+  const file = mine.file;
+  assert.equal(mine.can_delete, true, 'author sees can_delete');
+  assert.equal((await find(bobCookie)).can_delete, false, 'other user does not');
+  assert.equal((await call('DELETE', `/api/memes/${id}`, { cookie: bobCookie })).status, 403);
+  assert.equal((await call('DELETE', `/api/memes/${id}`)).status, 401);
+  assert.equal((await call('DELETE', `/api/memes/${id}`, { cookie: aliceCookie })).status, 200);
+  assert.equal(await find(aliceCookie), undefined, 'gone from the feed');
+  assert.equal((await fetch(BASE + file)).status, 404, 'file removed from disk');
+  assert.equal((await call('DELETE', `/api/memes/${id}`, { cookie: aliceCookie })).status, 404);
+});
+
+test('delete comment: removes its replies and their images; other users are refused', async () => {
+  const top = await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'doomed ' + suffix }, cookie: aliceCookie });
+  const f = new FormData();
+  f.append('body', 'doomed reply');
+  f.append('parentId', String(top.data.id));
+  f.append('image', new Blob([PNG], { type: 'image/png' }), 'r.png');
+  const rep = await call('POST', `/api/memes/${memeId}/comments`, { form: f, cookie: bobCookie });
+  const list = async () => (await call('GET', `/api/memes/${memeId}/comments`, { cookie: aliceCookie })).data;
+  const repImage = (await list()).find((c) => c.id === rep.data.id).image;
+  assert.ok(repImage, 'reply has an image');
+  assert.equal((await call('DELETE', `/api/comments/${top.data.id}`, { cookie: bobCookie })).status, 403);
+  assert.equal((await call('DELETE', `/api/comments/${top.data.id}`, { cookie: aliceCookie })).status, 200);
+  const after = await list();
+  assert.equal(after.some((c) => c.id === top.data.id || c.id === rep.data.id), false, 'comment and reply gone');
+  assert.equal((await fetch(BASE + repImage)).status, 404, 'reply image removed from disk');
+});
+
+// Runs only when TEST_ADMIN_ID and TEST_ADMIN_PASSWORD are set, and the server was started with ADMIN_USER_IDS including TEST_ADMIN_ID.
+if (process.env.TEST_ADMIN_ID && process.env.TEST_ADMIN_PASSWORD) {
+  test('admin: can delete another user\'s post', async () => {
+    const adminId = process.env.TEST_ADMIN_ID;
+    const adminPass = process.env.TEST_ADMIN_PASSWORD;
+    await call('POST', '/api/register', { body: { nickname: 'Moderator', userId: adminId, password: adminPass } });
+    const login = await call('POST', '/api/login', { body: { userId: adminId, password: adminPass } });
+    assert.equal(login.status, 200);
+    const up = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'admin.png', 'bobs post'), cookie: bobCookie });
+    const feed = (await call('GET', '/api/memes?sort=new', { cookie: login.cookie })).data.memes;
+    const target = feed.find((m) => m.id === up.data.id);
+    assert.equal(target.can_delete, true, 'admin sees can_delete on others\' posts');
+    assert.equal((await call('DELETE', `/api/memes/${up.data.id}`, { cookie: login.cookie })).status, 200);
+  });
+} else {
+  skip('admin can delete another user\'s post (skipped: set TEST_ADMIN_ID and TEST_ADMIN_PASSWORD)', async () => {});
+}
+
 // ---- sessions ----
 test('logout ends the session', async () => {
   await call('POST', '/api/logout', { cookie: aliceCookie });
