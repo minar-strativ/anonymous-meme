@@ -83,7 +83,7 @@ function renderMeme(m) {
     el('div', { className: 'meme-head' }, el('b', { textContent: who(m) }), ` · ${new Date(m.created).toLocaleString()}`),
     m.caption ? el('h3', { className: 'caption', textContent: m.caption }) : '',
     el('img', { src: m.file, alt: m.caption || 'meme', loading: 'lazy' }),
-    el('div', { className: 'actions' }, reactBar, toggle),
+    el('div', { className: 'actions' }, reactBar, toggle, m.can_delete ? deleteButton(() => removeMeme(m.id)) : ''),
     commentBox,
   );
 }
@@ -159,7 +159,7 @@ function commentNode(c, replies, ctx) {
     el('div', { className: 'c-head' }, el('b', { textContent: who(c) }), ` · ${new Date(c.created).toLocaleString()}`),
     el('p', { className: 'c-body' }, ...bodyNodes(c.body)),
     c.image ? el('img', { className: 'c-img', src: c.image, alt: 'comment image', loading: 'lazy' }) : '',
-    el('div', { className: 'c-actions' }, reacts, replyBtn),
+    el('div', { className: 'c-actions' }, reacts, replyBtn, c.can_delete ? deleteButton(() => removeComment(c.id, ctx)) : ''),
     replyForm,
     replies.length ? el('div', { className: 'replies' }, ...replies.map((r) => commentNode(r, [], ctx))) : '',
   );
@@ -185,6 +185,32 @@ async function loadFeed(page = state.page) {
   $('#page-info').textContent = `Page ${data.page} of ${data.pages}`;
   $('#prev').disabled = data.page <= 1;
   $('#next').disabled = data.page >= data.pages;
+}
+
+// Shown only when the server says the signed-in user may delete this item (author or admin).
+function deleteButton(onclick) {
+  return el('button', { className: 'comment-toggle danger', textContent: '🗑 Delete', onclick });
+}
+
+async function removeMeme(id) {
+  if (!confirm('Delete this post and its comments for everyone?')) return;
+  try {
+    await api('DELETE', `/api/memes/${id}`);
+    state.open.delete(id);
+    await loadFeed();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function removeComment(id, ctx) {
+  if (!confirm('Delete this comment and its replies?')) return;
+  try {
+    await api('DELETE', `/api/comments/${id}`);
+    await ctx.reload();
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 async function react(id, emoji) {
