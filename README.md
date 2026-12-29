@@ -14,7 +14,8 @@ A small internal meme board. Users create an account with a nickname, user ID an
 - **Dark mode:** the 🌙 button switches themes. The choice is remembered in the browser and starts from your system setting.
 - **Guests** can browse, but must log in to post, react, comment or see notifications.
 - **Moderation:** authors can delete their own posts and comments. Admins can delete anything. Deleting a post also deletes its comments; deleting a comment also deletes its replies. Uploaded files are removed from disk.
-- **Sessions** last 30 days. Login locks an account for 15 minutes after 5 wrong passwords.
+- **Live updates:** when someone else posts, reacts, comments or deletes, the feed shows a "New activity" banner. Click it to refresh. Your own changes refresh the feed directly.
+- **Sessions** last 30 days. Login locks an account for 15 minutes after 5 wrong passwords within 15 minutes.
 
 ## Tech stack
 
@@ -177,6 +178,7 @@ anonymous-meme/
 | DELETE | `/api/memes/:id` | author or admin | Deletes the post, its comments and their files |
 | DELETE | `/api/comments/:id` | author or admin | Deletes the comment, its replies and their images |
 | GET | `/api/notifications` | yes | Replies to your comments and comments that mention you (`@nickname#tag`), newest 30 |
+| GET | `/api/events` | no | Server-Sent Events stream. Sends `event: changed` with the actor's user ID (0 for guests) after each successful write |
 
 Rules:
 
@@ -188,7 +190,7 @@ Rules:
 - **Comments:** up to 500 characters of text. A comment needs text, an image, or both.
 - **Replies:** the parent must be a top-level comment on the same meme. You can't reply to a reply; the reply box in the UI targets the top-level comment instead.
 - **Notifications:** a mention only counts when the text matches `@nickname#tag` exactly, and you never get notified about your own comments.
-- **Login lockout:** after 5 wrong passwords for one user ID, login for that ID returns 429 for 15 minutes, even with the right password. Other accounts are not affected.
+- **Login lockout:** after 5 wrong passwords for one user ID within 15 minutes, login for that ID returns 429 for 15 minutes, even with the right password. Other accounts are not affected. Malformed user IDs get a 401 and aren't counted.
 - **Rate limit:** 50 register and login requests per IP per 15 minutes.
 
 ## Troubleshooting
@@ -214,7 +216,6 @@ This is built for an internal trial. Before exposing it outside the office, add:
 - HTTPS. The session cookie is not marked `Secure` yet, so it only works safely over HTTPS
 - Rate limits are per process: login lockout is shared through the database, but the per-IP rate limit isn't, so with several server instances each one allows its own quota
 - Notifications show only the newest 30; older ones drop off the panel
-- New comments and notifications appear only after a refresh
 - Registration reveals whether a user ID is taken (the response says so). Rate limiting slows bulk probing but doesn't prevent it
 - An attacker can lock a known user ID by failing 5 times. The account owner waits 15 minutes
 - Video uploads aren't supported yet (images only)

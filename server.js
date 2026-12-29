@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS login_failures (
   user_id TEXT PRIMARY KEY,
   count INTEGER NOT NULL DEFAULT 0,
-  locked_until INTEGER NOT NULL DEFAULT 0
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  last INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS notification_seen (
   uid INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -95,6 +96,9 @@ if (!columns('comments').includes('parent_id')) {
 if (!columns('comments').includes('image')) {
   db.exec(`ALTER TABLE comments ADD COLUMN image TEXT`);
 }
+if (!columns('login_failures').includes('last')) {
+  db.exec(`ALTER TABLE login_failures ADD COLUMN last INTEGER NOT NULL DEFAULT 0`);
+}
 if (!columns('users').includes('is_admin')) {
   db.exec(`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`);
 }
@@ -138,12 +142,18 @@ function isLocked(userId) {
   return false;
 }
 // One statement, so parallel attempts can't both slip under the limit.
+// Failures count only within the last LOCK_MS: an old failure doesn't add to a new one. Rows that are
+// neither recent nor locked are purged, so the table holds only current activity.
 function recordFailure(userId) {
-  db.prepare(`INSERT INTO login_failures (user_id, count, locked_until) VALUES (?, 1, 0)
+  const t = now();
+  const windowStart = t - LOCK_MS;
+  db.prepare(`INSERT INTO login_failures (user_id, count, locked_until, last) VALUES (?, 1, 0, ?)
               ON CONFLICT(user_id) DO UPDATE SET
-                count = count + 1,
-                locked_until = CASE WHEN count + 1 >= ? THEN ? ELSE locked_until END`)
-    .run(userId, LOCK_AFTER, now() + LOCK_MS);
+                count = CASE WHEN last < ? THEN 1 ELSE count + 1 END,
+                locked_until = CASE WHEN (CASE WHEN last < ? THEN 1 ELSE count + 1 END) >= ? THEN ? ELSE locked_until END,
+                last = ?`)
+    .run(userId, t, windowStart, windowStart, LOCK_AFTER, t + LOCK_MS, t);
+  db.prepare('DELETE FROM login_failures WHERE last < ? AND locked_until < ?').run(t - LOCK_MS, t);
 }
 
 const authLimiter = rateLimit({
@@ -183,6 +193,23 @@ app.use((req, res, next) => {
 
 const requireUser = (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Log in first' }));
 
+// ---- live updates: every successful write tells open pages who changed something (Server-Sent Events) ----
+const listeners = new Set();
+function announce(actorId) {
+  for (const res of listeners) res.write(`event: changed\ndata: ${actorId}\n\n`);
+}
+app.use((req, res, next) => {
+  if (req.method !== 'GET') res.on('finish', () => { if (res.statusCode < 400) announce(req.user?.id ?? 0); });
+  next();
+});
+app.get('/api/events', (req, res) => {
+  res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.flushHeaders();
+  listeners.add(res);
+  const keepAlive = setInterval(() => res.write(': keep-alive\n\n'), 25000); // stops idle proxies from closing the stream
+  req.on('close', () => { clearInterval(keepAlive); listeners.delete(res); });
+});
+
 // Admins are created or promoted with create-admin.js on the server. The API can't grant admin, so nobody can register their way in.
 const canDelete = (user, authorUid) => Boolean(user && (user.id === authorUid || user.is_admin === 1));
 // Files come from our own random names in the database, never from request input.
@@ -197,7 +224,8 @@ const memeOr404 = (req, res) => {
 };
 
 // ---- auth ----
-app.get('/api/me', (req, res) => res.json(req.user ? { nickname: req.user.nickname, tag: req.user.tag } : null));
+// id is your own numeric ID, so the page can tell your changes from other people's.
+app.get('/api/me', (req, res) => res.json(req.user ? { id: req.user.id, nickname: req.user.nickname, tag: req.user.tag } : null));
 
 app.post('/api/register', authLimiter, async (req, res) => {
   const nickname = cleanNickname(req.body?.nickname);
@@ -218,6 +246,8 @@ app.post('/api/register', authLimiter, async (req, res) => {
 
 app.post('/api/login', authLimiter, async (req, res) => {
   const userId = cleanUserId(req.body?.userId);
+  // Malformed IDs can't exist, so they're refused without being recorded. That keeps random IDs from filling the lockout table.
+  if (!/^[a-z0-9_]{3,20}$/.test(userId)) return res.status(401).json({ error: 'Wrong user ID or password' });
   if (isLocked(userId)) return res.status(429).json({ error: 'Too many failed attempts. Try again in 15 minutes' });
   // Count the attempt before hashing, so parallel requests can't all get past LOCK_AFTER. A success clears it below.
   recordFailure(userId);

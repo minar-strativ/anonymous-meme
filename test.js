@@ -351,6 +351,31 @@ test('comments: paged view shows 20 top-level comments per page, newest on the l
   assert.equal((await call('GET', `/api/memes/${m.data.id}/comments`)).data.length, 21, 'no page parameter returns everything');
 });
 
+test('login: malformed user IDs get a plain 401 and are not recorded for lockout', async () => {
+  for (let i = 0; i < 8; i++) {
+    const r = await call('POST', '/api/login', { body: { userId: `bad id ${i}!`, password: 'whatever1' } });
+    assert.equal(r.status, 401);
+  }
+});
+
+test('live: a change announces itself on the event stream, with who made it', async () => {
+  const ctrl = new AbortController();
+  const stream = await fetch(`${BASE}/api/events`, { signal: ctrl.signal });
+  assert.equal(stream.headers.get('content-type').split(';')[0], 'text/event-stream');
+  const reader = stream.body.getReader();
+  await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'live ' + suffix }, cookie: bobCookie });
+  const decoder = new TextDecoder();
+  let text = '';
+  const deadline = Date.now() + 3000;
+  while (!/event: changed\ndata: \d+/.test(text) && Date.now() < deadline) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value);
+  }
+  ctrl.abort();
+  assert.match(text, /event: changed\ndata: \d+/);
+});
+
 test('notification read state is saved on the server, per account', async () => {
   const before = (await call('GET', '/api/notifications/seen', { cookie: aliceCookie })).data.seen;
   const saved = await call('PUT', '/api/notifications/seen', { cookie: aliceCookie });

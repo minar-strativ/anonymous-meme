@@ -364,7 +364,8 @@ $('#auth-form').onsubmit = async (e) => {
   e.preventDefault();
   const body = Object.fromEntries(new FormData(e.target));
   try {
-    me = await api('POST', `/api/${authMode}`, body);
+    await api('POST', `/api/${authMode}`, body);
+    me = await api('GET', '/api/me');
     e.target.reset();
     $('#auth').close();
     render();
@@ -434,10 +435,27 @@ document.querySelectorAll('.tab').forEach((tab) => {
 $('#prev').onclick = () => { loadFeed(state.page - 1); window.scrollTo({ top: 0 }); };
 $('#next').onclick = () => { loadFeed(state.page + 1); window.scrollTo({ top: 0 }); };
 
+// ---- live updates ----
+// Other people's changes show a banner instead of reloading, so nothing you're typing is lost.
+// Your own changes already refresh the page, so they don't trigger the banner.
+function listenForChanges() {
+  const banner = $('#new-banner');
+  const events = new EventSource('/api/events');
+  events.addEventListener('changed', (e) => {
+    refreshNotes();
+    if (Number(e.data) !== (me?.id ?? -1)) banner.hidden = false;
+  });
+}
+$('#new-banner').onclick = () => {
+  $('#new-banner').hidden = true;
+  loadFeed();
+};
+
 (async () => {
   applyTheme(document.documentElement.dataset.theme === 'dark');
   EMOJIS = (await api('GET', '/api/config')).emojis;
   me = await api('GET', '/api/me');
   render();
   await loadFeed();
+  listenForChanges();
 })();

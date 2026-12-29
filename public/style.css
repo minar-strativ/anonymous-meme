@@ -238,6 +238,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .reacts.small button { font-size: 12px; padding: 2px 8px; }
 .comment-toggle:disabled { opacity: .5; cursor: default; }
 .comment-toggle.danger { color: #ea0027; }
+.new-banner {
+  display: block; width: 100%; margin: 0 0 12px; padding: 10px; border: 0; border-radius: 8px;
+  background: var(--orange); color: #fff; font-weight: 600; cursor: pointer;
+}
+.new-banner[hidden] { display: none; }
 .comment-pager { display: flex; gap: 8px; align-items: center; justify-content: center; margin: 8px 0; font-size: 13px; }
 .mention {
   color: var(--orange);
