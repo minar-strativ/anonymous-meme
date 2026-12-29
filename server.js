@@ -211,14 +211,29 @@ app.use((req, res, next) => {
   }
   next();
 });
+const MAX_PER_IP = 10; // one client can't use up the whole stream cap
+const STREAM_MS = 30 * 60e3; // streams end after this, so slots are recycled; EventSource reconnects by itself
+const streamsByIp = new Map();
 app.get('/api/events', (req, res) => {
+  const ip = req.ip;
   if (listeners.size >= MAX_STREAMS) return res.status(503).json({ error: 'Too many live connections' });
+  if ((streamsByIp.get(ip) ?? 0) >= MAX_PER_IP) return res.status(429).json({ error: 'Too many live connections from this address' });
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   res.flushHeaders();
   const listener = { res, uid: req.user?.id ?? null };
   listeners.add(listener);
+  streamsByIp.set(ip, (streamsByIp.get(ip) ?? 0) + 1);
   const keepAlive = setInterval(() => res.write(': keep-alive\n\n'), 25000); // stops idle proxies from closing the stream
-  req.on('close', () => { clearInterval(keepAlive); listeners.delete(listener); });
+  const maxAge = setTimeout(() => res.end(), STREAM_MS);
+  // res, not req: the response is what stays open. Only a real disconnect frees the slot.
+  res.on('close', () => {
+    clearInterval(keepAlive);
+    clearTimeout(maxAge);
+    listeners.delete(listener);
+    const left = (streamsByIp.get(ip) ?? 1) - 1;
+    if (left > 0) streamsByIp.set(ip, left);
+    else streamsByIp.delete(ip);
+  });
 });
 
 // Admins are created or promoted with create-admin.js on the server. The API can't grant admin, so nobody can register their way in.
