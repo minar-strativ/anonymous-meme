@@ -351,6 +351,17 @@ test('comments: paged view shows 20 top-level comments per page, newest on the l
   assert.equal((await call('GET', `/api/memes/${m.data.id}/comments`)).data.length, 21, 'no page parameter returns everything');
 });
 
+test('search and author filter: match captions and nicknames; % is plain text', async () => {
+  const up = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'find.png', 'Findme ' + suffix), cookie: aliceCookie });
+  const bySearch = (await call('GET', '/api/memes?q=' + encodeURIComponent(('findme ' + suffix).toLowerCase()))).data;
+  assert.ok(bySearch.memes.some((m) => m.id === up.data.id), 'caption search finds the post');
+  const byNick = (await call('GET', '/api/memes?q=' + encodeURIComponent('alice'))).data;
+  assert.ok(byNick.memes.some((m) => m.id === up.data.id), 'search also matches the nickname');
+  const byAuthor = (await call('GET', `/api/memes?by=${encodeURIComponent(`Alice#${aliceTag}`)}`)).data;
+  assert.ok(byAuthor.memes.length > 0 && byAuthor.memes.every((m) => m.nickname === 'Alice' && m.tag === aliceTag), 'author filter shows only that author');
+  assert.equal((await call('GET', '/api/memes?q=%25')).data.total, 0, 'a lone % matches nothing');
+});
+
 test('login: malformed user IDs get a plain 401 and are not recorded for lockout', async () => {
   for (let i = 0; i < 8; i++) {
     const r = await call('POST', '/api/login', { body: { userId: `bad id ${i}!`, password: 'whatever1' } });
@@ -358,22 +369,25 @@ test('login: malformed user IDs get a plain 401 and are not recorded for lockout
   }
 });
 
-test('live: a change announces itself on the event stream, with who made it', async () => {
+test('live: the stream says "self" for your own change and "other" for someone else\'s, with no user ID', async () => {
   const ctrl = new AbortController();
-  const stream = await fetch(`${BASE}/api/events`, { signal: ctrl.signal });
+  const stream = await fetch(`${BASE}/api/events`, { headers: { Cookie: bobCookie }, signal: ctrl.signal });
   assert.equal(stream.headers.get('content-type').split(';')[0], 'text/event-stream');
   const reader = stream.body.getReader();
-  await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'live ' + suffix }, cookie: bobCookie });
+  await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'live self ' + suffix }, cookie: bobCookie });
+  await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'live other ' + suffix }, cookie: aliceCookie });
   const decoder = new TextDecoder();
   let text = '';
   const deadline = Date.now() + 3000;
-  while (!/event: changed\ndata: \d+/.test(text) && Date.now() < deadline) {
+  while (!(text.includes('data: self') && text.includes('data: other')) && Date.now() < deadline) {
     const { value, done } = await reader.read();
     if (done) break;
     text += decoder.decode(value);
   }
   ctrl.abort();
-  assert.match(text, /event: changed\ndata: \d+/);
+  assert.ok(text.includes('event: changed\ndata: self\n\n'), 'own change is marked self');
+  assert.ok(text.includes('event: changed\ndata: other\n\n'), 'someone else\'s change is marked other');
+  assert.doesNotMatch(text, /data: \d/, 'no numeric user ID is sent');
 });
 
 test('notification read state is saved on the server, per account', async () => {

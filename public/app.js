@@ -8,7 +8,8 @@ let me = null;
 const who = (u) => `${u.nickname}#${u.tag}`;
 let authMode = 'login';
 // open: ids of memes whose comment panel the user opened. Kept so a feed reload (react, login, paging) doesn't close them.
-const state = { sort: 'new', page: 1, pages: 1, open: new Set() };
+// q: search text; by: one author as nickname#tag. Both are sent to the server with the feed request.
+const state = { sort: 'new', page: 1, pages: 1, open: new Set(), q: '', by: '' };
 
 // Tiny DOM helper. Text always goes through textContent, so user input can't inject HTML.
 // Keys with a dash (aria-label, data-x) are set as attributes; the rest as properties.
@@ -114,7 +115,7 @@ function renderMeme(m) {
   if (state.open.has(m.id)) loadComments(m.id, commentBox, toggle).catch((err) => showError(err.message));
 
   return el('article', { className: 'meme' },
-    el('div', { className: 'meme-head' }, el('b', { textContent: who(m) }), ` · ${new Date(m.created).toLocaleString()}`),
+    el('div', { className: 'meme-head' }, authorLink(m), ` · ${new Date(m.created).toLocaleString()}`),
     m.caption ? el('h3', { className: 'caption', textContent: m.caption }) : '',
     el('img', { src: m.file, alt: m.caption || 'meme', loading: 'lazy' }),
     el('div', { className: 'actions' }, reactBar, toggle, m.can_delete ? deleteButton(() => removeMeme(m.id), 'post') : ''),
@@ -193,7 +194,7 @@ function commentNode(c, replies, ctx) {
   })));
 
   return el('div', { className: c.parent_id === null ? 'comment' : 'comment reply' },
-    el('div', { className: 'c-head' }, el('b', { textContent: who(c) }), ` · ${new Date(c.created).toLocaleString()}`),
+    el('div', { className: 'c-head' }, authorLink(c), ` · ${new Date(c.created).toLocaleString()}`),
     el('p', { className: 'c-body' }, ...bodyNodes(c.body)),
     c.image ? el('img', { className: 'c-img', src: c.image, alt: 'comment image', loading: 'lazy' }) : '',
     el('div', { className: 'c-actions' }, reacts, replyBtn, c.can_delete ? deleteButton(() => removeComment(c.id, ctx), 'comment') : ''),
@@ -222,16 +223,45 @@ async function loadComments(memeId, box, toggle, page = 1) {
   );
 }
 
+// A nickname#tag button that opens that person's posts.
+function authorLink(u) {
+  return el('button', { className: 'author', textContent: who(u), title: 'Show posts by this person',
+    onclick: () => { state.by = who(u); state.q = ''; $('#search input').value = ''; loadFeed(1); window.scrollTo({ top: 0 }); } });
+}
+
+function paintFilter() {
+  const f = $('#filter');
+  const parts = [];
+  if (state.q) parts.push(`Search: “${state.q}”`);
+  if (state.by) parts.push(`Posts by ${state.by}`);
+  f.hidden = parts.length === 0;
+  f.replaceChildren(
+    el('span', { textContent: parts.join(' · ') }),
+    el('button', { className: 'comment-toggle', textContent: 'Clear', onclick: () => {
+      state.q = ''; state.by = ''; $('#search input').value = ''; loadFeed(1);
+    } }),
+  );
+}
+
 async function loadFeed(page = state.page) {
-  const data = await api('GET', `/api/memes?sort=${state.sort}&page=${page}`);
+  const params = new URLSearchParams({ sort: state.sort, page: String(page), q: state.q, by: state.by });
+  const data = await api('GET', `/api/memes?${params}`);
   state.page = data.page;
   state.pages = data.pages;
   $('#feed').replaceChildren(...data.memes.map(renderMeme));
-  if (!data.memes.length) $('#feed').append(el('p', { className: 'empty', textContent: 'No memes yet. Be the first.' }));
+  if (!data.memes.length) $('#feed').append(el('p', { className: 'empty', textContent: state.q || state.by ? 'Nothing matches.' : 'No memes yet. Be the first.' }));
   $('#page-info').textContent = `Page ${data.page} of ${data.pages}`;
   $('#prev').disabled = data.page <= 1;
   $('#next').disabled = data.page >= data.pages;
+  paintFilter();
 }
+
+$('#search').onsubmit = (e) => {
+  e.preventDefault();
+  state.q = e.target.q.value.trim();
+  state.by = '';
+  loadFeed(1);
+};
 
 // Shown only when the server says the signed-in user may delete this item (author or admin).
 function deleteButton(onclick, what) {
@@ -364,8 +394,7 @@ $('#auth-form').onsubmit = async (e) => {
   e.preventDefault();
   const body = Object.fromEntries(new FormData(e.target));
   try {
-    await api('POST', `/api/${authMode}`, body);
-    me = await api('GET', '/api/me');
+    me = await api('POST', `/api/${authMode}`, body);
     e.target.reset();
     $('#auth').close();
     render();
@@ -437,13 +466,14 @@ $('#next').onclick = () => { loadFeed(state.page + 1); window.scrollTo({ top: 0 
 
 // ---- live updates ----
 // Other people's changes show a banner instead of reloading, so nothing you're typing is lost.
-// Your own changes already refresh the page, so they don't trigger the banner.
+// Your own changes already refresh the page, so the server marks them "self" and they don't trigger the banner.
 function listenForChanges() {
   const banner = $('#new-banner');
   const events = new EventSource('/api/events');
   events.addEventListener('changed', (e) => {
+    if (e.data !== 'other') return;
+    banner.hidden = false;
     refreshNotes();
-    if (Number(e.data) !== (me?.id ?? -1)) banner.hidden = false;
   });
 }
 $('#new-banner').onclick = () => {

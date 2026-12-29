@@ -193,21 +193,32 @@ app.use((req, res, next) => {
 
 const requireUser = (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Log in first' }));
 
-// ---- live updates: every successful write tells open pages who changed something (Server-Sent Events) ----
-const listeners = new Set();
-function announce(actorId) {
-  for (const res of listeners) res.write(`event: changed\ndata: ${actorId}\n\n`);
+// ---- live updates: a successful change to posts or comments tells open pages (Server-Sent Events) ----
+// Each listener is told only "self" (your own change) or "other". No user identity is sent.
+const MAX_STREAMS = 500;
+const MAX_BACKLOG = 64 * 1024; // a listener further behind than this isn't reading, so it's dropped
+const listeners = new Set(); // { res, uid }
+function announce(actorUid) {
+  for (const l of listeners) {
+    if (l.res.writableLength > MAX_BACKLOG) { l.res.destroy(); listeners.delete(l); continue; }
+    l.res.write(`event: changed\ndata: ${l.uid !== null && l.uid === actorUid ? 'self' : 'other'}\n\n`);
+  }
 }
 app.use((req, res, next) => {
-  if (req.method !== 'GET') res.on('finish', () => { if (res.statusCode < 400) announce(req.user?.id ?? 0); });
+  // Only posts and comments (create, react, delete) count as changes people should see.
+  if (req.method !== 'GET' && /^\/api\/(memes|comments)/.test(req.path)) {
+    res.on('finish', () => { if (res.statusCode < 400) announce(req.user?.id ?? null); });
+  }
   next();
 });
 app.get('/api/events', (req, res) => {
+  if (listeners.size >= MAX_STREAMS) return res.status(503).json({ error: 'Too many live connections' });
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   res.flushHeaders();
-  listeners.add(res);
+  const listener = { res, uid: req.user?.id ?? null };
+  listeners.add(listener);
   const keepAlive = setInterval(() => res.write(': keep-alive\n\n'), 25000); // stops idle proxies from closing the stream
-  req.on('close', () => { clearInterval(keepAlive); listeners.delete(res); });
+  req.on('close', () => { clearInterval(keepAlive); listeners.delete(listener); });
 });
 
 // Admins are created or promoted with create-admin.js on the server. The API can't grant admin, so nobody can register their way in.
@@ -224,8 +235,7 @@ const memeOr404 = (req, res) => {
 };
 
 // ---- auth ----
-// id is your own numeric ID, so the page can tell your changes from other people's.
-app.get('/api/me', (req, res) => res.json(req.user ? { id: req.user.id, nickname: req.user.nickname, tag: req.user.tag } : null));
+app.get('/api/me', (req, res) => res.json(req.user ? { nickname: req.user.nickname, tag: req.user.tag } : null));
 
 app.post('/api/register', authLimiter, async (req, res) => {
   const nickname = cleanNickname(req.body?.nickname);
@@ -308,15 +318,30 @@ app.get('/api/memes', (req, res) => {
   const order = req.query.sort === 'top'
     ? '(SELECT COUNT(*) FROM reactions r WHERE r.meme_id = m.id) DESC, m.id DESC'
     : 'm.id DESC';
-  const total = db.prepare('SELECT COUNT(*) AS n FROM memes').get().n;
+  // q: case-insensitive text in the caption or the author's nickname. by=nickname#tag: one author's posts.
+  // instr() rather than LIKE, so % and _ in the search text are plain characters.
+  const q = String(req.query.q ?? '').trim().slice(0, 100).toLowerCase();
+  const [byNick, byTag] = String(req.query.by ?? '').split('#');
+  const clauses = [];
+  const args = [];
+  if (q) {
+    clauses.push('(instr(lower(m.caption), ?) > 0 OR instr(lower(u.nickname), ?) > 0)');
+    args.push(q, q);
+  }
+  if (byNick && byTag) {
+    clauses.push('u.nickname = ? AND u.tag = ?');
+    args.push(byNick, byTag.toLowerCase());
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const total = db.prepare(`SELECT COUNT(*) AS n FROM memes m JOIN users u ON u.id = m.uid ${where}`).get(...args).n;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   // Out-of-range or junk page numbers are clamped rather than rejected.
   const page = Math.min(Math.max(1, Number.parseInt(req.query.page, 10) || 1), pages);
   const memes = db.prepare(`
     SELECT m.id, m.uid, m.caption, m.file, m.created, ${SELECT_AUTHOR},
            (SELECT COUNT(*) FROM comments c WHERE c.meme_id = m.id) AS comment_count
-    FROM memes m JOIN users u ON u.id = m.uid
-    ORDER BY ${order} LIMIT ? OFFSET ?`).all(PAGE_SIZE, (page - 1) * PAGE_SIZE);
+    FROM memes m JOIN users u ON u.id = m.uid ${where}
+    ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, PAGE_SIZE, (page - 1) * PAGE_SIZE);
 
   // Only the posts on this page: counting every reaction in the table made each feed request slower as the board grew.
   const ids = memes.map((m) => m.id);

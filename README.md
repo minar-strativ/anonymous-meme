@@ -7,6 +7,7 @@ A small internal meme board. Users create an account with a nickname, user ID an
 - **Accounts:** register and log in with nickname, user ID and password. Each account shows as `nickname#tag`; the tag is random, so two people can share a nickname.
 - **Memes:** upload jpg, png, gif or webp (max 5 MB) with an optional caption. Uploads are re-encoded on the server, which strips metadata such as EXIF and GPS.
 - **Feed:** sort by newest or most reactions, 10 posts per page with Prev/Next.
+- **Search:** find posts by caption or by the poster's nickname. Click any author name to see only their posts.
 - **Reactions on memes:** six emojis (😂 👍 ❤️ 🔥 💀 😢). Click the same one again to remove it; click another to switch.
 - **Comments:** text (max 500 characters), an image, or both. Comments can be reacted to too.
 - **Replies:** reply to a comment. The reply box pre-fills an `@nickname#tag` mention of the person you're answering, and mentions are highlighted. Replies go one level deep.
@@ -14,7 +15,7 @@ A small internal meme board. Users create an account with a nickname, user ID an
 - **Dark mode:** the 🌙 button switches themes. The choice is remembered in the browser and starts from your system setting.
 - **Guests** can browse, but must log in to post, react, comment or see notifications.
 - **Moderation:** authors can delete their own posts and comments. Admins can delete anything. Deleting a post also deletes its comments; deleting a comment also deletes its replies. Uploaded files are removed from disk.
-- **Live updates:** when someone else posts, reacts, comments or deletes, the feed shows a "New activity" banner. Click it to refresh. Your own changes refresh the feed directly.
+- **Live updates:** when someone else posts, reacts, comments or deletes, the feed shows a "New activity" banner. Click it to refresh. Your own changes refresh the feed directly, and the server doesn't say who made a change.
 - **Sessions** last 30 days. Login locks an account for 15 minutes after 5 wrong passwords within 15 minutes.
 
 ## Tech stack
@@ -167,7 +168,7 @@ anonymous-meme/
 | POST | `/api/register` | no | `{ nickname, userId, password }`, creates the account and logs in |
 | POST | `/api/login` | no | `{ userId, password }` |
 | POST | `/api/logout` | no | Ends the session |
-| GET | `/api/memes?sort=new\|top&page=N` | no | Feed, 10 per page. Returns `{ memes, page, pages, total }`. Out-of-range pages are clamped |
+| GET | `/api/memes?sort=new\|top&page=N&q=text&by=nickname#tag` | no | Feed, 10 per page. Returns `{ memes, page, pages, total }`. `q` searches captions and nicknames (case-insensitive); `by` shows one author's posts. Out-of-range pages are clamped |
 | POST | `/api/memes` | yes | Multipart form: `image` (file), `caption` (optional) |
 | PUT | `/api/memes/:id/react` | yes | `{ emoji }`, toggles or switches the reaction |
 | GET | `/api/memes/:id/comments` | no | Comments on a meme, flat, each with `id`, `parent_id`, `image`, `reactions` and `mine`. With `?page=N`, returns `{ comments, page, pages, total, count }`: 20 top-level comments per page with their replies (`total` counts top-level comments, `count` counts everything) |
@@ -178,7 +179,7 @@ anonymous-meme/
 | DELETE | `/api/memes/:id` | author or admin | Deletes the post, its comments and their files |
 | DELETE | `/api/comments/:id` | author or admin | Deletes the comment, its replies and their images |
 | GET | `/api/notifications` | yes | Replies to your comments and comments that mention you (`@nickname#tag`), newest 30 |
-| GET | `/api/events` | no | Server-Sent Events stream. Sends `event: changed` with the actor's user ID (0 for guests) after each successful write |
+| GET | `/api/events` | no | Server-Sent Events stream. Sends `event: changed` with `data: self` or `data: other` after each successful change to posts or comments. No user ID is sent. Up to 500 streams; slow readers are dropped |
 
 Rules:
 
