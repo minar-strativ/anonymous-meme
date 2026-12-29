@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS login_failures (
   locked_until INTEGER NOT NULL DEFAULT 0,
   last INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS custom_emojis (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  file TEXT NOT NULL,
+  uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notification_seen (
   uid INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   seen INTEGER NOT NULL DEFAULT 0
@@ -389,6 +396,14 @@ app.get('/api/memes', (req, res) => {
 });
 
 // Same emoji again removes the reaction, a different emoji replaces it. Table and column names are constants below, never user input.
+// A reaction is a default emoji, or a custom one written :name: that exists on this board.
+const EMOJI_NAME = /^[a-z0-9_]{2,24}$/;
+function validEmoji(e) {
+  if (typeof e !== 'string') return false;
+  if (EMOJIS.includes(e)) return true;
+  const m = /^:([a-z0-9_]{2,24}):$/.exec(e);
+  return Boolean(m && db.prepare('SELECT 1 FROM custom_emojis WHERE name = ?').get(m[1]));
+}
 function toggleReaction(table, idCol, id, uid, emoji) {
   const cur = db.prepare(`SELECT emoji FROM ${table} WHERE ${idCol} = ? AND uid = ?`).get(id, uid);
   if (cur?.emoji === emoji) {
@@ -402,7 +417,7 @@ app.put('/api/memes/:id/react', requireUser, (req, res) => {
   const id = memeOr404(req, res);
   if (id === null) return;
   const emoji = req.body?.emoji;
-  if (!EMOJIS.includes(emoji)) return res.status(400).json({ error: 'Unknown reaction' });
+  if (!validEmoji(emoji)) return res.status(400).json({ error: 'Unknown reaction' });
   toggleReaction('reactions', 'meme_id', id, req.user.id, emoji);
   res.json({ ok: true });
 });
@@ -497,8 +512,78 @@ app.put('/api/comments/:id/react', requireUser, (req, res) => {
   const id = commentOr404(req, res);
   if (id === null) return;
   const emoji = req.body?.emoji;
-  if (!EMOJIS.includes(emoji)) return res.status(400).json({ error: 'Unknown reaction' });
+  if (!validEmoji(emoji)) return res.status(400).json({ error: 'Unknown reaction' });
   toggleReaction('comment_reactions', 'comment_id', id, req.user.id, emoji);
+  res.json({ ok: true });
+});
+
+// ---- custom emojis: anyone logged in can add one; they work as reactions and as :name: in posts and comments ----
+const MAX_EMOJIS = 300; // whole board
+const MAX_EMOJIS_PER_USER = 30;
+const emojiUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 512 * 1024, files: 1, fields: 1, parts: 2, fieldSize: 200, fieldNameSize: 100 },
+  fileFilter: (req, file, cb) => cb(null, IMAGE_MIME.has(file.mimetype)),
+});
+// Emojis are shrunk to fit 128x128 and re-encoded (animation kept), which also strips metadata.
+async function saveEmoji(buffer) {
+  try {
+    const meta = await sharp(buffer, { limitInputPixels: 40e6 }).metadata();
+    if (!SHARP_EXT[meta.format]) return null;
+    const out = await sharp(buffer, { animated: true, limitInputPixels: 40e6 })
+      .rotate()
+      .resize(128, 128, { fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 90 })
+      .timeout({ seconds: 10 })
+      .toBuffer();
+    const filename = 'emoji-' + crypto.randomBytes(12).toString('hex') + '.webp';
+    await fs.promises.writeFile(path.join(UPLOAD_DIR, filename), out);
+    return filename;
+  } catch {
+    return null;
+  }
+}
+
+app.get('/api/emojis', (req, res) => {
+  const rows = db.prepare(`
+    SELECT e.name, e.file, e.uid, ${SELECT_AUTHOR}
+    FROM custom_emojis e JOIN users u ON u.id = e.uid ORDER BY e.name`).all();
+  res.json({
+    defaults: EMOJIS,
+    custom: rows.map(({ uid, file, ...e }) => ({ ...e, url: `/uploads/${file}`, can_delete: canDelete(req.user, uid) })),
+  });
+});
+
+app.post('/api/emojis', requireUser, emojiUpload.single('image'), async (req, res) => {
+  const name = String(req.body?.name ?? '').trim().toLowerCase().replace(/^:|:$/g, '');
+  if (!EMOJI_NAME.test(name)) return res.status(400).json({ error: 'Name: 2-24 letters, numbers or _' });
+  if (!req.file) return res.status(400).json({ error: 'Pick an image (jpg, png, gif or webp, max 512 KB)' });
+  if (db.prepare('SELECT COUNT(*) AS n FROM custom_emojis').get().n >= MAX_EMOJIS) return res.status(400).json({ error: 'The emoji list is full' });
+  if (db.prepare('SELECT COUNT(*) AS n FROM custom_emojis WHERE uid = ?').get(req.user.id).n >= MAX_EMOJIS_PER_USER) {
+    return res.status(400).json({ error: `You can add up to ${MAX_EMOJIS_PER_USER} emojis` });
+  }
+  if (db.prepare('SELECT 1 FROM custom_emojis WHERE name = ?').get(name)) return res.status(409).json({ error: 'That name is taken' });
+  const file = await saveEmoji(req.file.buffer);
+  if (!file) return res.status(400).json({ error: 'That file is not a valid image' });
+  try {
+    db.prepare('INSERT INTO custom_emojis (name, file, uid, created) VALUES (?, ?, ?, ?)').run(name, file, req.user.id, now());
+  } catch {
+    await removeUploads([file]); // someone took the name while the image was being processed
+    return res.status(409).json({ error: 'That name is taken' });
+  }
+  res.json({ ok: true, name });
+});
+
+app.delete('/api/emojis/:name', requireUser, async (req, res) => {
+  const name = req.params.name;
+  const row = EMOJI_NAME.test(name) ? db.prepare('SELECT uid, file FROM custom_emojis WHERE name = ?').get(name) : null;
+  if (!row) return res.status(404).json({ error: 'Emoji not found' });
+  if (!canDelete(req.user, row.uid)) return res.status(403).json({ error: 'You can only delete your own emojis' });
+  const code = `:${name}:`;
+  db.prepare('DELETE FROM reactions WHERE emoji = ?').run(code);
+  db.prepare('DELETE FROM comment_reactions WHERE emoji = ?').run(code);
+  db.prepare('DELETE FROM custom_emojis WHERE name = ?').run(name);
+  await removeUploads([row.file]);
   res.json({ ok: true });
 });
 
