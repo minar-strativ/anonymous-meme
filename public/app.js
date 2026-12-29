@@ -508,11 +508,10 @@ function gifSearch(onPick) {
   const q = el('input', { type: 'search', maxLength: 60, placeholder: 'Search Giphy', 'aria-label': 'Search GIFs', autocomplete: 'off' });
   const msg = el('p', { className: 'gif-msg', role: 'status' });
   const grid = el('div', { className: 'gif-grid' });
-  let timer = 0;
   async function search(text) {
     const term = text.trim();
     grid.replaceChildren();
-    if (!term) { msg.textContent = ''; return; }
+    if (!term) { msg.textContent = 'Type a search, then press Enter.'; return; }
     msg.textContent = 'Searching…';
     try {
       const { gifs } = await api('GET', `/api/gifs?q=${encodeURIComponent(term)}`);
@@ -525,7 +524,8 @@ function gifSearch(onPick) {
       msg.textContent = err.message;
     }
   }
-  q.oninput = () => { clearTimeout(timer); timer = setTimeout(() => search(q.value), 350); };
+  // Search on Enter only: each search is a Giphy request, and the free tier has a limit.
+  q.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); search(q.value); } };
   const panel = el('div', { className: 'gif-panel', hidden: true },
     el('label', { className: 'gif-search' }, 'Search GIFs', q), msg, grid);
   return { panel, focus: () => q.focus() };
@@ -1082,7 +1082,6 @@ const gifPanel = $('#gif-panel');
 const gifGrid = $('#gif-grid');
 const gifMsg = $('#gif-msg');
 const gifPicked = $('#gif-picked');
-let gifTimer = 0;
 
 // The picked GIF replaces the drop zone at the top of the form, so the user sees what will be posted.
 function paintPickedGif() {
@@ -1118,7 +1117,7 @@ function pickGif(g) {
 async function searchGifs(q) {
   q = q.trim();
   gifGrid.replaceChildren();
-  if (!q) { gifMsg.textContent = ''; return; }
+  if (!q) { gifMsg.textContent = 'Type a search, then press Enter.'; return; }
   gifMsg.textContent = 'Searching…';
   try {
     const { gifs } = await api('GET', `/api/gifs?q=${encodeURIComponent(q)}`);
@@ -1133,9 +1132,9 @@ async function searchGifs(q) {
 }
 
 $('#gif-open').onclick = () => openGifPanel(gifPanel.hidden);
-$('#gif-q').oninput = (e) => {
-  clearTimeout(gifTimer);
-  gifTimer = setTimeout(() => searchGifs(e.target.value), 350);
+// Search on Enter only: each search is a Giphy request, and the free tier has a limit.
+$('#gif-q').onkeydown = (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); searchGifs(e.target.value); }
 };
 
 $('#upload').onsubmit = async (e) => {
