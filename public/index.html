@@ -5,11 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Memeboard</title>
   <link rel="stylesheet" href="style.css">
+  <script>
+    // Apply the saved or system theme before first paint, so dark mode doesn't flash white.
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem('theme'); } catch (e) {}
+      var dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    })();
+  </script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span aria-hidden="true">😂</span> Memeboard</div>
     <div class="account">
+      <button id="theme-btn" class="btn ghost icon" aria-label="Toggle dark mode">🌙</button>
+      <div class="bell-wrap" id="bell-wrap" hidden>
+        <button id="bell-btn" class="btn ghost icon" aria-label="Notifications">🔔<span id="bell-count" class="badge" hidden>0</span></button>
+        <div id="bell-panel" class="bell-panel" hidden></div>
+      </div>
       <span id="who-name"></span>
       <button id="login-btn" class="btn ghost">Log in</button>
       <button id="register-btn" class="btn primary">Sign up</button>

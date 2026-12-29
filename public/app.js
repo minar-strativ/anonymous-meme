@@ -1,5 +1,7 @@
 const $ = (sel) => document.querySelector(sel);
 const EMOJIS = ['😂', '👍', '❤️', '🔥', '💀', '😢'];
+// Mentions look like @nickname#tag. Nicknames can't contain '#', so this pattern is unambiguous.
+const MENTION = /(@[^\s#@]{1,30}#[0-9a-f]{4})/;
 let me = null;
 // nickname#tag keeps two people with the same nickname apart
 const who = (u) => `${u.nickname}#${u.tag}`;
@@ -34,6 +36,8 @@ function render() {
   $('#register-btn').hidden = !!me;
   $('#logout-btn').hidden = !me;
   $('#upload-box').hidden = !me;
+  $('#bell-wrap').hidden = !me;
+  refreshNotes();
 }
 
 function openAuth(mode) {
@@ -84,27 +88,91 @@ function renderMeme(m) {
   );
 }
 
-async function loadComments(id, box, toggle) {
-  const list = await api('GET', `/api/memes/${id}/comments`);
-  toggle.textContent = `💬 ${list.length} comments`;
-  const input = el('input', { type: 'text', placeholder: me ? 'Write a comment…' : 'Log in to comment', maxLength: 500, disabled: !me });
-  const send = el('button', {
-    className: 'btn primary',
-    textContent: 'Reply',
+// Splits a comment into plain text and highlighted @mentions. Odd indexes from split() are the mentions.
+function bodyNodes(text) {
+  return text.split(MENTION).map((part, i) => (i % 2 ? el('span', { className: 'mention', textContent: part }) : part));
+}
+
+async function postComment(text, parentId, ctx, file = null) {
+  if (!text.trim() && !file) return;
+  const form = new FormData();
+  form.append('body', text);
+  if (parentId !== null) form.append('parentId', String(parentId));
+  if (file) form.append('image', file);
+  try {
+    await api('POST', `/api/memes/${ctx.memeId}/comments`, form);
+    await ctx.reload();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+// Text box, image attach button and Send. Used for new comments and for replies.
+function composer(placeholder, onSend, disabled = !me) {
+  const input = el('input', { type: 'text', placeholder, maxLength: 500, disabled });
+  const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', hidden: true });
+  const picked = el('span', { className: 'attach-name' });
+  file.onchange = () => { picked.textContent = file.files[0] ? file.files[0].name : ''; };
+  const attach = el('button', { className: 'btn ghost attach', textContent: '📎', title: 'Attach an image', disabled, onclick: () => file.click() });
+  const send = el('button', { className: 'btn primary', textContent: 'Send', disabled, onclick: () => onSend(input.value, file.files[0] ?? null) });
+  return el('div', { className: 'comment-form' }, input, attach, picked, file, send);
+}
+
+async function reactComment(id, emoji, ctx) {
+  try {
+    await api('PUT', `/api/comments/${id}/react`, { emoji });
+    await ctx.reload();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+// One comment, plus its replies (replies are one level deep, so replies never have children).
+function commentNode(c, replies, ctx) {
+  const root = c.parent_id ?? c.id;
+  const replyForm = composer('Write a reply…', (text, file) => postComment(text, root, ctx, file));
+  replyForm.hidden = true;
+  const replyInput = replyForm.querySelector('input[type=text]');
+  const replyBtn = el('button', {
+    className: 'comment-toggle',
+    textContent: '↩ Reply',
     disabled: !me,
-    onclick: async () => {
-      if (!input.value.trim()) return;
-      try {
-        await api('POST', `/api/memes/${id}/comments`, { body: input.value });
-        await loadComments(id, box, toggle);
-      } catch (err) {
-        alert(err.message);
+    title: me ? '' : 'Log in to reply',
+    onclick: () => {
+      replyForm.hidden = !replyForm.hidden;
+      if (!replyForm.hidden) {
+        // Tag the person being replied to, so the reply reads as an answer.
+        if (!replyInput.value) replyInput.value = `@${who(c)} `;
+        replyInput.focus();
       }
     },
   });
+  const reacts = el('div', { className: 'reacts small' }, ...EMOJIS.map((e) => el('button', {
+    className: c.mine === e ? 'on' : '',
+    textContent: `${e} ${c.reactions[e] || ''}`.trim(),
+    disabled: !me,
+    title: me ? '' : 'Log in to react',
+    onclick: () => reactComment(c.id, e, ctx),
+  })));
+
+  return el('div', { className: c.parent_id === null ? 'comment' : 'comment reply' },
+    el('div', { className: 'c-head' }, el('b', { textContent: who(c) }), ` · ${new Date(c.created).toLocaleString()}`),
+    el('p', { className: 'c-body' }, ...bodyNodes(c.body)),
+    c.image ? el('img', { className: 'c-img', src: c.image, alt: 'comment image', loading: 'lazy' }) : '',
+    el('div', { className: 'c-actions' }, reacts, replyBtn),
+    replyForm,
+    replies.length ? el('div', { className: 'replies' }, ...replies.map((r) => commentNode(r, [], ctx))) : '',
+  );
+}
+
+async function loadComments(memeId, box, toggle) {
+  const list = await api('GET', `/api/memes/${memeId}/comments`);
+  toggle.textContent = `💬 ${list.length} comments`;
+  const ctx = { memeId, reload: () => loadComments(memeId, box, toggle) };
+  const roots = list.filter((c) => c.parent_id === null);
   box.replaceChildren(
-    ...list.map((c) => el('p', {}, el('b', { textContent: who(c) }), ` ${c.body}`)),
-    el('div', { className: 'comment-form' }, input, send),
+    ...roots.map((c) => commentNode(c, list.filter((r) => r.parent_id === c.id), ctx)),
+    composer(me ? 'Write a comment…' : 'Log in to comment', (text, file) => postComment(text, null, ctx, file)),
   );
 }
 
@@ -127,6 +195,83 @@ async function react(id, emoji) {
     alert(err.message);
   }
 }
+
+// ---- theme ----
+const themeBtn = $('#theme-btn');
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  themeBtn.textContent = dark ? '☀️' : '🌙';
+  themeBtn.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
+}
+themeBtn.onclick = () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  try { localStorage.setItem('theme', dark ? 'dark' : 'light'); } catch { /* storage blocked: theme still applies for this visit */ }
+  applyTheme(dark);
+};
+
+// ---- notifications ----
+// "Seen" time is kept per account, so two people sharing a browser don't share unread counts.
+const seenKey = () => `notifSeen:${who(me)}`;
+function getSeen() {
+  try { return Number(localStorage.getItem(seenKey())) || 0; } catch { return 0; }
+}
+function setSeen(t) {
+  try { localStorage.setItem(seenKey(), String(t)); } catch { /* storage blocked: badge may repeat on reload */ }
+}
+
+let notes = [];
+function paintBadge() {
+  const unread = notes.filter((n) => n.created > getSeen()).length;
+  const badge = $('#bell-count');
+  badge.textContent = unread > 99 ? '99+' : unread;
+  badge.hidden = unread === 0;
+}
+
+async function refreshNotes() {
+  if (!me) {
+    notes = [];
+    paintBadge();
+    return;
+  }
+  try {
+    notes = await api('GET', '/api/notifications');
+    paintBadge();
+  } catch {
+    // keep the last known list; the next refresh will try again
+  }
+}
+
+function paintPanel(seenBefore) {
+  const items = notes.map((n) => el('div', { className: n.created > seenBefore ? 'note unread' : 'note' },
+    el('b', { textContent: who(n) }),
+    n.type === 'reply' ? ' replied to you' : ' mentioned you',
+    el('div', { className: 'n-time', textContent: new Date(n.created).toLocaleString() }),
+    el('div', { textContent: n.body.length > 120 ? `${n.body.slice(0, 120)}…` : n.body }),
+  ));
+  $('#bell-panel').replaceChildren(
+    el('h4', { textContent: 'Notifications' }),
+    ...(items.length ? items : [el('p', { className: 'bell-empty', textContent: 'Nothing yet.' })]),
+  );
+}
+
+$('#bell-btn').onclick = async () => {
+  const panel = $('#bell-panel');
+  if (!panel.hidden) {
+    panel.hidden = true;
+    return;
+  }
+  await refreshNotes();
+  const seenBefore = getSeen();
+  paintPanel(seenBefore);
+  panel.hidden = false;
+  setSeen(Date.now());
+  paintBadge();
+};
+
+document.addEventListener('click', (e) => {
+  if (!$('#bell-wrap').contains(e.target)) $('#bell-panel').hidden = true;
+});
+setInterval(refreshNotes, 60000);
 
 $('#login-btn').onclick = () => openAuth('login');
 $('#register-btn').onclick = () => openAuth('register');
@@ -183,6 +328,7 @@ $('#prev').onclick = () => { loadFeed(state.page - 1); window.scrollTo({ top: 0 
 $('#next').onclick = () => { loadFeed(state.page + 1); window.scrollTo({ top: 0 }); };
 
 (async () => {
+  applyTheme(document.documentElement.dataset.theme === 'dark');
   me = await api('GET', '/api/me');
   render();
   await loadFeed();

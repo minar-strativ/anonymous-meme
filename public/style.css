@@ -11,7 +11,20 @@
   --line: #ccc;
 }
 
+html[data-theme=dark] {
+  color-scheme: dark;
+  --orange-tint: #3d1a0e;
+  --bg: #0b0e10;
+  --card: #1a1a1b;
+  --text: #d7dadc;
+  --muted: #818384;
+  --border: #343536;
+  --hover: #272729;
+  --line: #474749;
+}
+
 [hidden] { display: none !important; }
+input { background: var(--card); color: var(--text); }
 * { box-sizing: border-box; }
 
 body {
@@ -185,6 +198,8 @@ dialog {
   border: none;
   border-radius: 8px;
   padding: 0;
+  background: var(--card);
+  color: var(--text);
   width: min(400px, 92vw);
   box-shadow: 0 4px 24px rgba(0, 0, 0, .25);
 }
@@ -203,6 +218,67 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .auth-form input:focus { outline: none; border-color: var(--orange); background: var(--card); }
 .auth-form .btn.link { align-self: center; }
 .err { color: #ea0027; margin: 0; min-height: 1em; font-size: 13px; text-align: center; }
+
+/* ---- threaded comments ---- */
+.comment { padding: 8px 0; }
+.comment + .comment { border-top: 1px solid var(--border); }
+.c-head { font-size: 12px; color: var(--muted); }
+.c-head b { color: var(--text); }
+.c-body { margin: 4px 0 6px; white-space: pre-wrap; word-break: break-word; }
+.c-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.reacts.small button { font-size: 12px; padding: 2px 8px; }
+.comment-toggle:disabled { opacity: .5; cursor: default; }
+.mention {
+  color: var(--orange);
+  font-weight: 700;
+  background: var(--orange-tint);
+  border-radius: 4px;
+  padding: 0 3px;
+}
+.replies { margin: 6px 0 0 12px; padding-left: 12px; border-left: 2px solid var(--border); }
+.comments .comment-form { margin-top: 10px; }
+.comment-form .attach { padding: 6px 10px; }
+.attach-name { color: var(--muted); font-size: 12px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; align-self: center; }
+.c-img { display: block; max-width: 100%; max-height: 320px; border-radius: 6px; margin: 6px 0; background: var(--hover); }
+
+/* ---- notifications bell ---- */
+.icon { padding: 6px 10px; line-height: 1; }
+.bell-wrap { position: relative; }
+.badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--orange);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+.bell-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 20;
+  width: min(340px, 92vw);
+  max-height: 420px;
+  overflow: auto;
+  padding: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .2);
+}
+.bell-panel h4 { margin: 4px 8px 8px; font-size: 14px; }
+.note { padding: 8px; border-radius: 6px; font-size: 13px; }
+.note:hover { background: var(--hover); }
+.note.unread { border-left: 3px solid var(--orange); background: var(--orange-tint); }
+.note .n-time { color: var(--muted); font-size: 12px; }
+.bell-empty { color: var(--muted); padding: 8px; font-size: 13px; }
 
 @media (max-width: 520px) {
   .create-foot { flex-direction: column; }
