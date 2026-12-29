@@ -53,6 +53,8 @@
     <section id="upload-box" class="card create" hidden>
       <form id="upload">
         <div class="create-head" role="heading" aria-level="2">Post a meme</div>
+        <p class="create-hint">Add a title, an image or a GIF. Any one is enough, then press Post.</p>
+        <div id="gif-picked" class="gif-picked" hidden></div>
         <label class="drop">
           <input type="file" name="image" accept="image/jpeg,image/png,image/gif,image/webp">
           <span id="drop-label">Add an image or drop one here (optional, jpg, png, gif or webp, max 5 MB)</span>
@@ -60,7 +62,7 @@
         <div class="create-foot">
           <input type="text" name="caption" maxlength="200" placeholder="Title (optional)" aria-label="Title (optional)">
           <button type="button" id="caption-emoji" class="btn ghost" aria-label="Insert emoji" title="Insert an emoji">☺</button>
-          <button type="button" id="gif-open" class="btn ghost" aria-expanded="false" aria-controls="gif-panel" title="Add a GIF">GIF</button>
+          <button type="button" id="gif-open" class="btn ghost" aria-expanded="false" aria-controls="gif-panel" title="Search for a GIF">Add GIF</button>
           <button class="btn primary">Post</button>
         </div>
         <progress id="upload-progress" max="100" value="0" aria-label="Upload progress" hidden></progress>
@@ -71,7 +73,6 @@
         </label>
         <p id="gif-msg" class="gif-msg" role="status"></p>
         <div id="gif-grid" class="gif-grid"></div>
-        <div id="gif-picked" class="gif-picked"></div>
       </div>
     </section>
 

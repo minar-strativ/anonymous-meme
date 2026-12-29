@@ -876,3 +876,13 @@ main:focus { outline: none; }
 .gif-picked { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .gif-picked .gif-thumb { width: 200px; height: auto; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
 .comment-attached .attach-name .thumb { width: 120px; height: 90px; border-radius: 8px; }
+
+/* ==== post form flow: the chosen GIF sits where the image drop zone was ==== */
+.create-hint { margin: 2px 0 10px; font-size: 13px; color: var(--muted); }
+.drop[hidden], .gif-picked[hidden] { display: none; }
+.gif-picked { display: flex; align-items: center; gap: 14px; padding: 10px; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card, transparent); }
+.gif-picked .gif-thumb { width: 200px; height: auto; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; flex: none; margin: 0; }
+.gif-meta { display: grid; gap: 8px; min-width: 0; }
+.gif-title { font-size: 14px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gif-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.gif-picked { justify-content: flex-start; text-align: left; }

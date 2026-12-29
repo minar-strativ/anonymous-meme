@@ -1011,6 +1011,7 @@ const fileInput = $('#upload input[type=file]');
 const dropZone = $('#upload label.drop');
 fileInput.onchange = (e) => {
   const f = e.target.files[0];
+  if (f && pickedGif) { pickedGif = null; paintPickedGif(); } // a file replaces a GIF
   const label = $('#drop-label');
   let problem = '';
   if (f && f.size > MAX_UPLOAD) problem = `${f.name} is over 5 MB. Choose a smaller image.`;
@@ -1066,20 +1067,33 @@ const gifMsg = $('#gif-msg');
 const gifPicked = $('#gif-picked');
 let gifTimer = 0;
 
+// The picked GIF replaces the drop zone at the top of the form, so the user sees what will be posted.
 function paintPickedGif() {
   gifPicked.replaceChildren();
+  gifPicked.hidden = !pickedGif;
+  dropZone.hidden = !!pickedGif;
   if (!pickedGif) return;
   gifPicked.append(
     el('img', { src: pickedGif.preview, alt: '', className: 'gif-thumb' }),
-    el('span', { textContent: `GIF: ${pickedGif.title || 'untitled'}` }),
-    el('button', { type: 'button', className: 'btn ghost', textContent: 'Remove GIF', onclick: () => { pickedGif = null; paintPickedGif(); } }),
+    el('div', { className: 'gif-meta' },
+      el('span', { className: 'gif-title', textContent: `GIF: ${pickedGif.title || 'untitled'}` }),
+      el('div', { className: 'gif-actions' },
+        el('button', { type: 'button', className: 'btn ghost', textContent: 'Change GIF', onclick: () => openGifPanel(true) }),
+        el('button', { type: 'button', className: 'btn ghost', textContent: 'Remove', onclick: () => { pickedGif = null; paintPickedGif(); } }))),
   );
+}
+
+function openGifPanel(open) {
+  gifPanel.hidden = !open;
+  $('#gif-open').setAttribute('aria-expanded', String(open));
+  if (open) $('#gif-q').focus();
 }
 
 function pickGif(g) {
   pickedGif = g;
   fileInput.value = '';
   showDropPreview(null);
+  openGifPanel(false); // close the search, so the chosen GIF is what the user sees next
   paintPickedGif();
   notify('GIF added to your post');
 }
@@ -1101,11 +1115,7 @@ async function searchGifs(q) {
   }
 }
 
-$('#gif-open').onclick = (e) => {
-  gifPanel.hidden = !gifPanel.hidden;
-  e.currentTarget.setAttribute('aria-expanded', String(!gifPanel.hidden));
-  if (!gifPanel.hidden) $('#gif-q').focus();
-};
+$('#gif-open').onclick = () => openGifPanel(gifPanel.hidden);
 $('#gif-q').oninput = (e) => {
   clearTimeout(gifTimer);
   gifTimer = setTimeout(() => searchGifs(e.target.value), 350);
