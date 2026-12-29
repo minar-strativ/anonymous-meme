@@ -117,7 +117,7 @@ test('upload: valid png accepted and served as an image', async () => {
   assert.equal(r.status, 200);
   memeId = r.data.id;
   const feed = await call('GET', '/api/memes');
-  memeFile = feed.data.find((x) => x.id === memeId).file;
+  memeFile = feed.data.memes.find((x) => x.id === memeId).file;
   const served = await fetch(BASE + memeFile);
   assert.equal(served.status, 200);
   assert.match(served.headers.get('content-type'), /^image\/png/);
@@ -132,7 +132,7 @@ test('upload: EXIF metadata is stripped by re-encoding', async () => {
   const r = await call('POST', '/api/memes', { form: imageForm(withExif), cookie: aliceCookie });
   assert.equal(r.status, 200);
   const feed = await call('GET', '/api/memes');
-  const file = feed.data.find((x) => x.id === r.data.id).file;
+  const file = feed.data.memes.find((x) => x.id === r.data.id).file;
   const served = Buffer.from(await (await fetch(BASE + file)).arrayBuffer());
   assert.equal(served.includes('SECRETMARK'), false);
 });
@@ -168,7 +168,7 @@ test('upload: no file rejected', async () => {
 
 test('feed: meme shows caption, nickname, tag and empty reactions', async () => {
   const feed = await call('GET', '/api/memes');
-  const m = feed.data.find((x) => x.id === memeId);
+  const m = feed.data.memes.find((x) => x.id === memeId);
   assert.ok(m, 'meme in feed');
   assert.equal(m.nickname, 'Alice');
   assert.match(m.tag, /^[0-9a-f]{4}$/);
@@ -182,13 +182,13 @@ test('feed: sort=top puts the most reacted meme first', async () => {
   const second = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'b.png', 'second'), cookie: bobCookie });
   await call('PUT', `/api/memes/${second.data.id}/react`, { body: { emoji: '🔥' }, cookie: aliceCookie });
   const top = await call('GET', '/api/memes?sort=top');
-  assert.equal(top.data[0].id, second.data.id);
+  assert.equal(top.data.memes[0].id, second.data.id);
 });
 
 // ---- reactions ----
 test('reactions: add, switch, toggle off', async () => {
   const react = (cookie, emoji) => call('PUT', `/api/memes/${memeId}/react`, { body: { emoji }, cookie });
-  const state = async (cookie) => (await call('GET', '/api/memes', { cookie })).data.find((x) => x.id === memeId);
+  const state = async (cookie) => (await call('GET', '/api/memes', { cookie })).data.memes.find((x) => x.id === memeId);
 
   assert.equal((await react(bobCookie, '😂')).status, 200);
   let m = await state(bobCookie);
@@ -204,6 +204,16 @@ test('reactions: add, switch, toggle off', async () => {
   m = await state(bobCookie);
   assert.equal(m.reactions['👍'] || 0, 0);
   assert.equal(m.mine, null);
+});
+
+test('reactions: sad emoji 😢 is accepted and can be removed', async () => {
+  const react = () => call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: '😢' }, cookie: bobCookie });
+  assert.equal((await react()).status, 200);
+  const m = (await call('GET', '/api/memes', { cookie: bobCookie })).data.memes.find((x) => x.id === memeId);
+  assert.equal(m.reactions['😢'], 1);
+  await react();
+  const after = (await call('GET', '/api/memes', { cookie: bobCookie })).data.memes.find((x) => x.id === memeId);
+  assert.equal(after.reactions['😢'] || 0, 0);
 });
 
 test('reactions: unknown emoji 400, missing meme 404, bad id 404', async () => {
@@ -233,6 +243,25 @@ test('comments: long body truncated to 500 chars', async () => {
 test('comments: missing meme 404 for read and write', async () => {
   assert.equal((await call('GET', '/api/memes/999999999/comments')).status, 404);
   assert.equal((await call('POST', '/api/memes/999999999/comments', { body: { body: 'hi' }, cookie: bobCookie })).status, 404);
+});
+
+// ---- pagination (last: it adds memes, which shifts older ones down the feed) ----
+test('pagination: 10 per page, pages do not overlap, bad or out-of-range page is clamped', async () => {
+  let total = (await call('GET', '/api/memes')).data.total;
+  for (; total < 11; total++) {
+    await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'p.png', 'pager'), cookie: bobCookie });
+  }
+  const p1 = await call('GET', '/api/memes?page=1');
+  const p2 = await call('GET', '/api/memes?page=2');
+  assert.equal(p1.data.memes.length, 10);
+  assert.equal(p1.data.page, 1);
+  assert.equal(p1.data.pages, Math.ceil(p1.data.total / 10));
+  assert.ok(p2.data.memes.length >= 1);
+  const ids1 = new Set(p1.data.memes.map((m) => m.id));
+  assert.ok(p2.data.memes.every((m) => !ids1.has(m.id)), 'page 2 repeats nothing from page 1');
+  const far = await call('GET', `/api/memes?page=${p1.data.pages + 5}`);
+  assert.equal(far.data.page, p1.data.pages);
+  assert.equal((await call('GET', '/api/memes?page=abc')).data.page, 1);
 });
 
 // ---- sessions ----

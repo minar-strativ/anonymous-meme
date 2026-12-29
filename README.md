@@ -8,8 +8,8 @@ A small internal meme board. Users create an account with a nickname, user ID an
 - Each account shows as `nickname#tag` (the tag is random, so two people can share a nickname)
 - Upload memes (jpg, png, gif, webp; max 5 MB) with an optional caption
 - Uploads are re-encoded on the server, which strips metadata such as EXIF and GPS
-- Feed sortable by newest or most reactions
-- Five reactions per meme. Click the same one again to remove it; click another to switch
+- Feed sortable by newest or most reactions, 10 posts per page with Prev/Next
+- Six reactions per meme (😂 👍 ❤️ 🔥 💀 😢). Click the same one again to remove it; click another to switch
 - Comments on memes (max 500 characters)
 - Guests can browse, but must log in to post, react or comment
 - Sessions last 30 days. Login locks an account for 15 minutes after 5 wrong passwords
@@ -80,7 +80,7 @@ npm start
 npm test
 ```
 
-Expected output ends with `26/26 passed`. The tests create their own uniquely named users and memes, so you can run them more than once.
+Expected output ends with `28/28 passed`. The tests create their own uniquely named users and memes, so you can run them more than once.
 
 Two things to know:
 
@@ -96,9 +96,9 @@ anonymous-meme/
 ├── server.js          # Express server: routes, auth, uploads, database setup
 ├── test.js            # End-to-end API tests (run with npm test)
 ├── public/
-│   ├── index.html     # Page layout and login/register dialog
-│   ├── app.js         # Frontend logic (feed, reactions, comments, auth)
-│   └── style.css      # Styles
+│   ├── index.html     # Page layout, create-post box and login/register dialog
+│   ├── app.js         # Frontend logic (feed, pagination, reactions, comments, auth)
+│   └── style.css      # Reddit-style theme
 ├── package.json
 └── README.md
 ```
@@ -111,7 +111,7 @@ anonymous-meme/
 | POST | `/api/register` | no | `{ nickname, userId, password }`, creates account and logs in |
 | POST | `/api/login` | no | `{ userId, password }` |
 | POST | `/api/logout` | no | Ends the session |
-| GET | `/api/memes?sort=new\|top` | no | Feed (50 newest or most reacted) |
+| GET | `/api/memes?sort=new\|top&page=N` | no | Feed, 10 per page. Returns `{ memes, page, pages, total }`. Out-of-range pages are clamped |
 | POST | `/api/memes` | yes | Multipart form: `image` (file), `caption` (optional) |
 | PUT | `/api/memes/:id/react` | yes | `{ emoji }`, toggles or switches the reaction |
 | GET | `/api/memes/:id/comments` | no | List comments on a meme |
@@ -148,4 +148,3 @@ This is built for an internal trial. Before exposing it outside the office, add:
 - Shared state across processes: login lockout and rate limits are per process, so run one server instance
 - Registration reveals whether a user ID is taken (the response says so). Rate limiting slows bulk probing but doesn't prevent it
 - An attacker can lock a known user ID by failing 5 times. The account owner waits 15 minutes
-- Pagination beyond the 50 newest or top memes
