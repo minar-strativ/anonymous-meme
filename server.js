@@ -123,7 +123,7 @@ async function checkPassword(pw, stored) {
 const cleanUserId = (v) => String(v ?? '').trim().toLowerCase();
 // Strip control and invisible characters and '#' (it separates nickname from tag), normalise look-alike Unicode, cap length by characters not bytes.
 const cleanNickname = (v) => Array.from(
-  String(v ?? '').normalize('NFKC').replace(/[#\p{Cc}\p{Cf}]/gu, '').trim(),
+  (typeof v === 'string' ? v : '').normalize('NFKC').replace(/[#\p{Cc}\p{Cf}]/gu, '').trim(),
 ).slice(0, 30).join('');
 
 function startSession(res, uid) {
@@ -175,6 +175,7 @@ const commentUpload = imageUpload(2);
 
 const app = express();
 app.use(express.json({ limit: '10kb' }));
+app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); next(); });
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/uploads', express.static(UPLOAD_DIR));
 
@@ -559,6 +560,7 @@ app.use((err, req, res, next) => {
     return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'Max file size is 5 MB' : err.message });
   }
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Bad JSON' });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Request too large' });
   console.error(err);
   res.status(500).json({ error: 'Server error' });
 });
