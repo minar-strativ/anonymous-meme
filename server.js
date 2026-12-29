@@ -303,4 +303,4 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Server error' });
 });
 
-app.listen(PORT, () => console.log(`Meme forum on http://localhost:${PORT}`));
+app.listen(PORT, () => console.log(`Memeboard on http://localhost:${PORT}`));

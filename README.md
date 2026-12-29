@@ -1,4 +1,4 @@
-# Anonymous Meme Forum
+# Memeboard
 
 A small internal meme board. Users create an account with a nickname, user ID and password (no email). They can post memes, react with emojis, and comment. Other users see the nickname plus a short tag, never the user ID.
 
