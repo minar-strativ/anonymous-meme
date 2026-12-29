@@ -148,10 +148,17 @@ function composer(placeholder, onSend, disabled = !me) {
   const input = el('input', { type: 'text', placeholder, maxLength: 500, disabled });
   const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', hidden: true });
   const picked = el('span', { className: 'attach-name' });
-  file.onchange = () => { picked.textContent = file.files[0] ? file.files[0].name : ''; };
-  const attach = el('button', { className: 'btn ghost attach', textContent: '📎', title: 'Attach an image', disabled, onclick: () => file.click() });
+  const attach = el('button', { className: 'btn ghost attach', textContent: 'Add image', title: 'Add an image to your comment (jpg, png, gif or webp, max 5 MB)', disabled, onclick: () => file.click() });
+  const clear = el('button', { className: 'attach-clear', textContent: '✕', 'aria-label': 'Remove image', hidden: true,
+    onclick: () => { file.value = ''; file.onchange(); } });
+  file.onchange = () => {
+    const f = file.files[0];
+    picked.textContent = f ? f.name : '';
+    clear.hidden = !f;
+    attach.textContent = f ? 'Change image' : 'Add image';
+  };
   const send = el('button', { className: 'btn primary', textContent: 'Send', disabled, onclick: () => onSend(input.value, file.files[0] ?? null) });
-  return el('div', { className: 'comment-form' }, input, attach, picked, file, send);
+  return el('div', { className: 'comment-form' }, input, attach, picked, clear, file, send);
 }
 
 async function reactComment(id, emoji, ctx) {

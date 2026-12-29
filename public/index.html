@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Memeboard</title>
+  <link rel="icon" href="brand/symbol-orange.png">
   <link rel="stylesheet" href="style.css">
   <script>
     // Apply the saved or system theme before first paint, so dark mode doesn't flash white.
@@ -17,7 +18,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span aria-hidden="true">😂</span> Memeboard</div>
+    <div class="brand"><img class="brand-mark" src="brand/symbol-orange.png" alt=""> Memeboard</div>
     <div class="account">
       <button id="theme-btn" class="btn ghost icon" aria-label="Toggle dark mode">🌙</button>
       <div class="bell-wrap" id="bell-wrap" hidden>
@@ -34,7 +35,7 @@
   <main class="layout">
     <section id="upload-box" class="card create" hidden>
       <form id="upload">
-        <div class="create-head">Create a post</div>
+        <div class="create-head">Post a meme</div>
         <label class="drop">
           <input type="file" name="image" accept="image/jpeg,image/png,image/gif,image/webp" required>
           <span id="drop-label">Choose an image (jpg, png, gif or webp, max 5 MB)</span>
@@ -70,7 +71,7 @@
 
   <dialog id="auth">
     <form id="auth-form" class="auth-form">
-      <div class="auth-emoji" aria-hidden="true">😂</div>
+      <div class="auth-emoji" aria-hidden="true"><img src="brand/symbol-orange.png" alt=""></div>
       <h2 id="auth-title"></h2>
       <p class="auth-sub" id="auth-sub"></p>
       <input type="text" name="nickname" placeholder="Nickname" maxlength="30">
