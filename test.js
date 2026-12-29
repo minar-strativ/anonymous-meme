@@ -39,7 +39,7 @@ const skip = (name, fn) => tests.push({ name, fn, skip: true });
 
 const alice = { nickname: 'Alice', userId: `alice_${suffix}`, password: 'secret1' };
 const bob = { nickname: 'Bob', userId: `bob_${suffix}`, password: 'secret2' };
-let aliceCookie, bobCookie, memeId, memeFile;
+let aliceCookie, bobCookie, memeId, memeFile, aliceTag;
 
 // ---- accounts ----
 test('register creates accounts, returns nickname and 4-hex tag, logs in', async () => {
@@ -49,6 +49,7 @@ test('register creates accounts, returns nickname and 4-hex tag, logs in', async
   assert.match(a.data.tag, /^[0-9a-f]{4}$/);
   assert.ok(a.cookie, 'session cookie set');
   aliceCookie = a.cookie;
+  aliceTag = a.data.tag;
   const b = await call('POST', '/api/register', { body: bob });
   assert.equal(b.status, 200);
   bobCookie = b.cookie;
@@ -178,11 +179,12 @@ test('feed: meme shows caption, nickname, tag and empty reactions', async () => 
   assert.equal(m.user_id, undefined);
 });
 
-test('feed: sort=top puts the most reacted meme first', async () => {
+test('feed: sort=top orders by total reactions, highest first', async () => {
   const second = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'b.png', 'second'), cookie: bobCookie });
   await call('PUT', `/api/memes/${second.data.id}/react`, { body: { emoji: '🔥' }, cookie: aliceCookie });
   const top = await call('GET', '/api/memes?sort=top');
-  assert.equal(top.data.memes[0].id, second.data.id);
+  const totals = top.data.memes.map((m) => Object.values(m.reactions).reduce((a, b) => a + b, 0));
+  for (let i = 1; i < totals.length; i++) assert.ok(totals[i - 1] >= totals[i], `row ${i - 1} has fewer reactions than row ${i}`);
 });
 
 // ---- reactions ----
@@ -243,6 +245,90 @@ test('comments: long body truncated to 500 chars', async () => {
 test('comments: missing meme 404 for read and write', async () => {
   assert.equal((await call('GET', '/api/memes/999999999/comments')).status, 404);
   assert.equal((await call('POST', '/api/memes/999999999/comments', { body: { body: 'hi' }, cookie: bobCookie })).status, 404);
+});
+
+// ---- replies ----
+test('replies: attach to a top-level comment; one level deep; same meme only', async () => {
+  const top = await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'parent ' + suffix }, cookie: aliceCookie });
+  assert.equal(top.status, 200);
+  const rep = await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'reply ' + suffix, parentId: top.data.id }, cookie: bobCookie });
+  assert.equal(rep.status, 200);
+  const list = (await call('GET', `/api/memes/${memeId}/comments`)).data;
+  const child = list.find((c) => c.body === 'reply ' + suffix);
+  assert.equal(child.parent_id, top.data.id);
+  assert.equal(list.find((c) => c.id === top.data.id).parent_id, null);
+
+  assert.equal((await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'nested', parentId: child.id }, cookie: aliceCookie })).status, 400, 'reply to a reply');
+  const other = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'o.png', 'other'), cookie: aliceCookie });
+  assert.equal((await call('POST', `/api/memes/${other.data.id}/comments`, { body: { body: 'x', parentId: top.data.id }, cookie: aliceCookie })).status, 400, 'parent on another meme');
+  assert.equal((await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'x', parentId: 999999999 }, cookie: aliceCookie })).status, 400, 'missing parent');
+});
+
+// ---- comment reactions ----
+test('comment reactions: toggle, switch, counts in list; guests, bad emoji, missing comment rejected', async () => {
+  const made = await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'react to me ' + suffix }, cookie: aliceCookie });
+  const cid = made.data.id;
+  const react = (emoji, cookie = bobCookie) => call('PUT', `/api/comments/${cid}/react`, { body: { emoji }, cookie });
+  const read = async () => (await call('GET', `/api/memes/${memeId}/comments`, { cookie: bobCookie })).data.find((c) => c.id === cid);
+
+  assert.equal((await react('😂')).status, 200);
+  let c = await read();
+  assert.equal(c.reactions['😂'], 1);
+  assert.equal(c.mine, '😂');
+
+  await react('👍');
+  c = await read();
+  assert.equal(c.reactions['😂'] || 0, 0);
+  assert.equal(c.reactions['👍'], 1);
+
+  await react('👍');
+  c = await read();
+  assert.equal(c.mine, null);
+
+  assert.equal((await call('PUT', `/api/comments/${cid}/react`, { body: { emoji: '😂' } })).status, 401);
+  assert.equal((await react('🤖')).status, 400);
+  assert.equal((await call('PUT', '/api/comments/999999999/react', { body: { emoji: '😂' }, cookie: bobCookie })).status, 404);
+});
+
+// ---- comment images ----
+test('comment images: attach, re-encode and serve; image-only ok; empty and fake images rejected', async () => {
+  const withText = new FormData();
+  withText.append('body', 'look ' + suffix);
+  withText.append('image', new Blob([PNG], { type: 'image/png' }), 'c.png');
+  const ok = await call('POST', `/api/memes/${memeId}/comments`, { form: withText, cookie: aliceCookie });
+  assert.equal(ok.status, 200);
+  const c = (await call('GET', `/api/memes/${memeId}/comments`)).data.find((x) => x.id === ok.data.id);
+  assert.match(c.image, /^\/uploads\/[0-9a-f]{32}\.png$/);
+  const served = await fetch(BASE + c.image);
+  assert.equal(served.status, 200);
+  assert.match(served.headers.get('content-type'), /^image\/png/);
+
+  const imageOnly = new FormData();
+  imageOnly.append('image', new Blob([PNG], { type: 'image/png' }), 'only.png');
+  assert.equal((await call('POST', `/api/memes/${memeId}/comments`, { form: imageOnly, cookie: aliceCookie })).status, 200);
+
+  const fake = new FormData();
+  fake.append('body', 'x');
+  fake.append('image', new Blob(['<b>not an image</b>'], { type: 'image/png' }), 'x.png');
+  assert.equal((await call('POST', `/api/memes/${memeId}/comments`, { form: fake, cookie: aliceCookie })).status, 400);
+
+  const empty = new FormData();
+  empty.append('body', '   ');
+  assert.equal((await call('POST', `/api/memes/${memeId}/comments`, { form: empty, cookie: aliceCookie })).status, 400);
+});
+
+// ---- notifications ----
+test('notifications: replies and @mentions reach the author; own comments do not', async () => {
+  const top = await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'notify parent ' + suffix }, cookie: aliceCookie });
+  await call('POST', `/api/memes/${memeId}/comments`, { body: { body: 'reply to alice ' + suffix, parentId: top.data.id }, cookie: bobCookie });
+  await call('POST', `/api/memes/${memeId}/comments`, { body: { body: `hey @Alice#${aliceTag} look ${suffix}` }, cookie: bobCookie });
+
+  const n = await call('GET', '/api/notifications', { cookie: aliceCookie });
+  assert.equal(n.status, 200);
+  assert.ok(n.data.some((x) => x.type === 'reply' && x.body === 'reply to alice ' + suffix), 'reply notification');
+  assert.ok(n.data.some((x) => x.type === 'mention' && x.body.includes(`@Alice#${aliceTag}`)), 'mention notification');
+  assert.equal(n.data.some((x) => x.body === 'notify parent ' + suffix), false, 'own comment is not a notification');
+  assert.equal((await call('GET', '/api/notifications')).status, 401);
 });
 
 // ---- pagination (last: it adds memes, which shifts older ones down the feed) ----
