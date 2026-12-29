@@ -1,0 +1,10 @@
+node_modules
+.git
+.github
+data
+uploads
+forum.db*
+*.log
+e2e.js
+test.js
+.env

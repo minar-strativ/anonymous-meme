@@ -1,23 +1,33 @@
-# Memeboard
+# privatekotha
 
-A small internal meme board. Users create an account with a nickname, user ID and password (no email). They post memes, react with emojis, and comment with text or images, replying in threads. Other users see the nickname plus a short tag, never the user ID.
+A small internal meme board in the style of Slack. Users create an account with a nickname, user ID and password (no email). They post memes, react with emojis, and comment with text or images, replying in a thread panel. Other users see the nickname plus a short tag, never the user ID.
 
 ## Features
 
-- **Accounts:** register and log in with nickname, user ID and password. Each account shows as `nickname#tag`; the tag is random, so two people can share a nickname.
-- **Memes:** upload jpg, png, gif or webp (max 5 MB) with an optional caption. Uploads are re-encoded on the server, which strips metadata such as EXIF and GPS.
-- **Feed:** sort by newest or most reactions, 10 posts per page with Prev/Next.
-- **Search:** find posts by caption or by the poster's nickname. Click any author name to see only their posts.
-- **Reactions:** six default emojis (😂 👍 ❤️ 🔥 💀 😢) are always shown on posts and comments. Click the same one again to remove it; click another to switch. The ☺+ button opens the emoji picker with every emoji on the board.
-- **Custom emojis:** anyone logged in can add one from the picker: a name plus an image. Use it as a reaction, or write `:name:` in a post title or comment to show it inline. The ☺ button next to the post title and comment boxes inserts one for you. Animated gifs stay animated. You can delete your own emojis; admins can delete any.
-- **Comments:** text (max 500 characters), an image, or both. Comments can be reacted to too.
-- **Replies:** reply to a comment. The reply box pre-fills an `@nickname#tag` mention of the person you're answering, and mentions are highlighted. Replies go one level deep.
-- **Notifications:** the 🔔 button lists replies to your comments and comments that `@mention` you. A badge shows unread items.
-- **Dark mode:** the 🌙 button switches themes. The choice is remembered in the browser and starts from your system setting.
+- **Accounts:** sign up and log in with nickname, user ID and password. Each account shows as `nickname#tag`; the tag is random, so two people can share a nickname. Sessions last 30 days. Login locks an account for 15 minutes after 5 wrong passwords within 15 minutes.
+- **Profile pictures:** click your name in the sidebar and upload a picture (jpg, png, gif or webp, max 2 MB). It is stored re-encoded as a 256x256 webp.
+- **Posts:** upload jpg, png, gif or webp (max 5 MB) with an optional caption. Drag and drop works, with a preview before you post. Uploads are re-encoded on the server, which strips metadata such as EXIF and GPS.
+- **Feed:** New and Top tabs, 10 posts per page. Click an author's name to see only their posts.
+- **Reactions:** six default emojis (😂 💀 🤡 🗿 🫠 😭) are always shown. The emoji picker has the full emoji set with search, categories and recents (data in `public/emoji-data.json`). Click the same emoji again to remove your reaction; click another to switch.
+- **Custom emojis:** add one from the picker (a name plus an image). Use it as a reaction, or write `:name:` in text to show it inline. Animated gifs stay animated. You can delete your own; admins can delete any.
+- **Comments and threads:** a comment has text, an image, or both. Replies open in a Slack-style thread panel on the right. Under a comment, a summary line shows the reply count and the time of the last reply. Replies go one level deep, and the reply box pre-fills an `@nickname#tag` mention.
+- **Image previews:** a placeholder shows while an image loads. Click an image to view it full size in a lightbox.
+- **Notifications:** the bell panel lists replies to your comments and comments that `@mention` you. A badge shows the unread count.
+- **Dark mode:** the toggle switches themes. The choice is remembered in the browser and starts from your system setting.
+- **Live updates:** when someone else changes the board, a "New posts" banner appears. Click it to refresh. Your own changes refresh the feed directly, and the server doesn't say who made a change.
 - **Guests** can browse, but must log in to post, react, comment or see notifications.
-- **Moderation:** authors can delete their own posts and comments. Admins can delete anything. Deleting a post also deletes its comments; deleting a comment also deletes its replies. Uploaded files are removed from disk.
-- **Live updates:** when someone else posts, reacts, comments or deletes, the feed shows a "New activity" banner. Click it to refresh. Your own changes refresh the feed directly, and the server doesn't say who made a change.
-- **Sessions** last 30 days. Login locks an account for 15 minutes after 5 wrong passwords within 15 minutes.
+
+## Moderation
+
+Moderators are admins. Authors can delete their own posts, comments and emojis. Admins can delete:
+
+- any post (its comments go with it)
+- any comment (its replies go with it)
+- any custom emoji (reactions that used it go with it)
+- any user's profile picture
+- any account. This deletes everything the account posted, its custom emojis and reactions, the comments other people left on its posts, and its comments on others' posts. Its image files are removed from disk. Admins can't delete their own account this way.
+
+Admins see a ⋯ button next to an author's name for these actions. Admin rights can't be granted through the website; see "Admins" below.
 
 ## Tech stack
 
@@ -32,7 +42,41 @@ A small internal meme board. Users create an account with a nickname, user ID an
 - npm (comes with Node)
 - Git (to clone the repo)
 
-## Setup
+## Docker deployment
+
+The project ships a `Dockerfile` and `docker-compose.yml`. The container listens on port 3000 inside a Docker network named `proxy` and publishes no host port, so a Caddy container on the same network reaches it.
+
+1. Once, create the network: `docker network create proxy`
+2. Make sure your Caddy container is attached to the `proxy` network.
+3. Add this to your Caddyfile, with your domain:
+
+   ```
+   memes.example.com {
+       reverse_proxy memeboard:3000
+   }
+   ```
+
+4. From the project folder, build and start:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+5. Create the first admin:
+
+   ```bash
+   docker compose exec memeboard node create-admin.js <userId> '<password>' "<Nickname>"
+   ```
+
+6. Follow the logs: `docker compose logs -f memeboard`
+
+Data lives in `./data` (`forum.db`) and `./uploads` (images, including `uploads/avatars`). Back up both folders.
+
+To move an existing local database: stop the server, copy `forum.db` into `./data/` and the `uploads` folder into `./uploads/`.
+
+The container and service are named `memeboard` on purpose, so existing Caddy routes keep working.
+
+## Setup without Docker
 
 ```bash
 # 1. Clone the repository
@@ -50,8 +94,8 @@ Open http://localhost:3000 in your browser.
 
 The first start creates two things next to the code. Both are gitignored:
 
-- `forum.db`: the SQLite database with users, memes, reactions, comments and comment reactions
-- `uploads/`: uploaded images (memes and comments)
+- `forum.db`: the SQLite database
+- `uploads/`: uploaded images (memes, comments, emojis; profile pictures are in `uploads/avatars`)
 
 Upgrading from an older checkout: the first start migrates the database automatically. Existing users keep their accounts and get a tag. Everyone is logged out once, because old sessions have no expiry. Nicknames containing `#` have it removed.
 
@@ -65,7 +109,7 @@ $env:PORT=8080; npm start    # Windows (PowerShell)
 
 ### Admins
 
-Admins can delete any post or comment. Admin rights can't be granted through the website or the API. An admin is created on the server with a command:
+Admins are the moderators (see "Moderation"). Admin rights can't be granted through the website or the API. An admin is created on the server with a command:
 
 ```bash
 node create-admin.js moderator1 'a-strong-password' "Moderator"
@@ -85,7 +129,7 @@ The next `npm start` creates an empty board.
 
 ## Running the tests
 
-Browser test (25 checks): sign-up, posting, reactions, adding and using custom emojis (as a reaction, in a comment, in a post title), the emoji picker as a guest, comment images, sending a comment with Enter, replies, deleting your own comments and posts, delete buttons hidden on other people's content, search, author view, the bell, the live banner (and no false banner for your own changes), dark mode, wrong password, guest view, logout, and a phone-sized screen. It needs the server running and Chromium once: `npx playwright install chromium`:
+Browser test: sign-up, posting, reactions, adding and using custom emojis (as a reaction, in a comment, in a post title), the emoji picker as a guest, comment images, sending a comment with Enter, replies, deleting your own comments and posts, delete buttons hidden on other people's content, author view, the bell, the live banner (and no false banner for your own changes), dark mode, wrong password, guest view, logout, and a phone-sized screen. It needs the server running and Chromium once: `npx playwright install chromium`:
 
 ```bash
 npm run test:e2e
@@ -107,7 +151,7 @@ npm start
 npm test
 ```
 
-Expected output ends with `50/50 passed` (with the admin test enabled; one fewer, plus a skipped line, without it). The tests create their own uniquely named users, memes and comments, so you can run them more than once.
+Expected output ends with `N/N passed` (with the admin test enabled; one fewer, plus a skipped line, without it). The tests create their own uniquely named users, memes and comments, so you can run them more than once.
 
 Things to know:
 
@@ -166,9 +210,14 @@ anonymous-meme/
 ├── server.js          # Express server: routes, auth, uploads, notifications, database setup
 ├── test.js            # End-to-end API tests (run with npm test)
 ├── public/
-│   ├── index.html     # Page layout, header controls, create-post box, login dialog
+│   ├── index.html     # Page layout, sidebar, create-post box, thread panel, dialogs
 │   ├── app.js         # Frontend: feed, pagination, reactions, threads, mentions, bell, theme
-│   └── style.css      # Reddit-style theme with dark mode
+│   ├── style.css      # Slack-style theme with dark mode
+│   └── emoji-data.json # Emoji picker data
+├── create-admin.js    # Creates an admin on the server
+├── e2e.js             # Browser tests (npm run test:e2e)
+├── Dockerfile
+├── docker-compose.yml
 ├── package.json
 └── README.md
 ```
@@ -181,7 +230,7 @@ anonymous-meme/
 | POST | `/api/register` | no | `{ nickname, userId, password }`, creates the account and logs in |
 | POST | `/api/login` | no | `{ userId, password }` |
 | POST | `/api/logout` | no | Ends the session |
-| GET | `/api/memes?sort=new\|top&page=N&q=text&by=nickname#tag` | no | Feed, 10 per page. Returns `{ memes, page, pages, total }`. `q` searches captions and nicknames (case-insensitive); `by` shows one author's posts. Out-of-range pages are clamped |
+| GET | `/api/memes?sort=new\|top&page=N&by=nickname#tag` | no | Feed, 10 per page. Returns `{ memes, page, pages, total }`. `by` shows one author's posts. The API also accepts `q` (caption and nickname search), which the page no longer uses. Out-of-range pages are clamped |
 | POST | `/api/memes` | yes | Multipart form: `image` (file), `caption` (optional) |
 | PUT | `/api/memes/:id/react` | yes | `{ emoji }`, toggles or switches the reaction |
 | GET | `/api/memes/:id/comments` | no | Comments on a meme, flat, each with `id`, `parent_id`, `image`, `reactions` and `mine`. With `?page=N`, returns `{ comments, page, pages, total, count }`: 20 top-level comments per page with their replies (`total` counts top-level comments, `count` counts everything) |
@@ -194,6 +243,11 @@ anonymous-meme/
 | DELETE | `/api/emojis/:name` | author or admin | Deletes the emoji, its file, and every reaction that used it |
 | DELETE | `/api/memes/:id` | author or admin | Deletes the post, its comments and their files |
 | DELETE | `/api/comments/:id` | author or admin | Deletes the comment, its replies and their images |
+| POST | `/api/me/avatar` | yes | Multipart form: `image` (file, max 2 MB). Returns `{ avatar }` |
+| DELETE | `/api/me/avatar` | yes | Removes your profile picture |
+| DELETE | `/api/users/:id/avatar` | admin | Removes that user's profile picture |
+| DELETE | `/api/users/:id` | admin | Deletes the account and everything it posted (not your own) |
+| GET | `/api/config` | no | Default emojis, emoji picker data and page size |
 | GET | `/api/notifications` | yes | Replies to your comments and comments that mention you (`@nickname#tag`), newest 30 |
 | GET | `/api/events` | no | Server-Sent Events stream. Sends `event: changed` with `data: self` or `data: other` after each successful change to posts or comments. No user ID is sent. Up to 500 streams; slow readers are dropped |
 
@@ -237,6 +291,5 @@ This is built for an internal trial. Before exposing it outside the office, add:
 - Registration reveals whether a user ID is taken (the response says so). Rate limiting slows bulk probing but doesn't prevent it
 - An attacker can lock a known user ID by failing 5 times. The account owner waits 15 minutes
 - Video uploads aren't supported yet (images only)
-- The emoji picker lists the six defaults and the custom emojis people add. It does not include the full Unicode emoji set, so use your system emoji keyboard for others
 - Custom emoji names are first come, first served, and an emoji can be deleted by its author at any time, which also removes the reactions that used it
 - Deleted IDs can be reused. SQLite reuses the highest ID after a delete. Permissions and the same-meme reply check still apply to each row, so a stale link can't cross posts, but a very old link could point at a new item

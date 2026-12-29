@@ -165,9 +165,32 @@ test('upload: two files in one request rejected', async () => {
   assert.equal((await call('POST', '/api/memes', { form: f, cookie: aliceCookie })).status, 400);
 });
 
-test('upload: no file rejected', async () => {
+test('gifs: search needs login, and a GIF URL must be a Giphy media link', async () => {
+  assert.equal((await call('GET', '/api/gifs?q=cat')).status, 401);
   const f = new FormData();
-  f.append('caption', 'no image here');
+  f.append('caption', 'gif test');
+  f.append('gifUrl', 'https://example.com/cat.gif');
+  assert.equal((await call('POST', '/api/memes', { form: f, cookie: aliceCookie })).status, 400);
+  const c = new FormData();
+  c.append('body', '');
+  c.append('gifUrl', 'https://example.com/cat.gif');
+  assert.equal((await call('POST', `/api/memes/${memeId}/comments`, { form: c, cookie: aliceCookie })).status, 400);
+});
+
+test('upload: a title alone is enough, with no image', async () => {
+  const f = new FormData();
+  f.append('caption', 'text only post');
+  const r = await call('POST', '/api/memes', { form: f, cookie: aliceCookie });
+  assert.equal(r.status, 200);
+  const feed = await call('GET', '/api/memes');
+  const m = feed.data.memes.find((x) => x.id === r.data.id);
+  assert.equal(m.file, null);
+  assert.equal(m.caption, 'text only post');
+});
+
+test('upload: neither a title nor an image is rejected', async () => {
+  const f = new FormData();
+  f.append('caption', '   ');
   assert.equal((await call('POST', '/api/memes', { form: f, cookie: aliceCookie })).status, 400);
 });
 
@@ -223,7 +246,7 @@ test('reactions: sad emoji 😢 is accepted and can be removed', async () => {
 });
 
 test('reactions: unknown emoji 400, missing meme 404, bad id 404', async () => {
-  assert.equal((await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: '🤖' }, cookie: bobCookie })).status, 400);
+  assert.equal((await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: 'notanemoji' }, cookie: bobCookie })).status, 400);
   assert.equal((await call('PUT', '/api/memes/999999999/react', { body: { emoji: '😂' }, cookie: bobCookie })).status, 404);
   assert.equal((await call('PUT', '/api/memes/abc/react', { body: { emoji: '😂' }, cookie: bobCookie })).status, 404);
 });
@@ -290,7 +313,7 @@ test('comment reactions: toggle, switch, counts in list; guests, bad emoji, miss
   assert.equal(c.mine, null);
 
   assert.equal((await call('PUT', `/api/comments/${cid}/react`, { body: { emoji: '😂' } })).status, 401);
-  assert.equal((await react('🤖')).status, 400);
+  assert.equal((await react('notanemoji')).status, 400);
   assert.equal((await call('PUT', '/api/comments/999999999/react', { body: { emoji: '😂' }, cookie: bobCookie })).status, 404);
 });
 
@@ -421,7 +444,7 @@ test('pagination: 10 per page, pages do not overlap, bad or out-of-range page is
 
 test('config: the emoji list the frontend uses comes from the server', async () => {
   const cfg = (await call('GET', '/api/config')).data;
-  assert.deepEqual(cfg.emojis, ['😂', '👍', '❤️', '🔥', '💀', '😢']);
+  assert.deepEqual(cfg.emojis, ['😂', '💀', '🤡', '🗿', '🫠', '😭']);
   assert.equal(cfg.pageSize, 10);
 });
 
@@ -479,6 +502,94 @@ if (process.env.TEST_ADMIN_ID && process.env.TEST_ADMIN_PASSWORD) {
   skip('admin can delete another user\'s post (skipped: set TEST_ADMIN_ID and TEST_ADMIN_PASSWORD)', async () => {});
 }
 
+// ---- profile pictures, moderation, full emoji list ----
+test('avatar: upload is a 256x256 image, shows on /api/me and on the author of posts, and can be removed', async () => {
+  const big = await sharp({ create: { width: 600, height: 300, channels: 3, background: '#3a7' } }).png().toBuffer();
+  assert.equal((await call('POST', '/api/me/avatar', { form: imageForm(big) })).status, 401, 'guests cannot set one');
+  assert.equal((await call('GET', '/api/me', { cookie: aliceCookie })).data.avatar, null);
+  const up = await call('POST', '/api/me/avatar', { form: imageForm(big), cookie: aliceCookie });
+  assert.equal(up.status, 200);
+  assert.match(up.data.avatar, /^\/uploads\/avatars\/[0-9a-f]{32}\.webp$/);
+  const img = await fetch(BASE + up.data.avatar);
+  assert.equal(img.status, 200);
+  const meta = await sharp(Buffer.from(await img.arrayBuffer())).metadata();
+  assert.deepEqual([meta.width, meta.height], [256, 256]);
+  const me = (await call('GET', '/api/me', { cookie: aliceCookie })).data;
+  assert.equal(me.avatar, up.data.avatar);
+  assert.equal(me.is_admin, false);
+  const post = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'av.png', 'avatar post'), cookie: aliceCookie });
+  const comment = new FormData();
+  comment.append('body', 'avatar comment');
+  const c = await call('POST', `/api/memes/${post.data.id}/comments`, { form: comment, cookie: aliceCookie });
+  const feed = (await call('GET', '/api/memes?sort=new')).data.memes;
+  assert.equal(feed.find((m) => m.id === post.data.id).avatar, up.data.avatar);
+  const list = (await call('GET', `/api/memes/${post.data.id}/comments`)).data;
+  assert.equal(list.find((x) => x.id === c.data.id).avatar, up.data.avatar);
+  assert.equal((await call('GET', '/api/memes?by=nobody%23zzzz')).data.memes.length, 0);
+  assert.equal((await call('POST', '/api/me/avatar', { form: imageForm(Buffer.from('not an image')), cookie: aliceCookie })).status, 400);
+  assert.equal((await call('DELETE', '/api/me/avatar', { cookie: aliceCookie })).status, 200);
+  assert.equal((await fetch(BASE + up.data.avatar)).status, 404, 'file removed from disk');
+  assert.equal((await call('GET', '/api/me', { cookie: aliceCookie })).data.avatar, null);
+  assert.equal((await call('GET', '/api/memes?sort=new')).data.memes.find((m) => m.id === post.data.id).avatar, null);
+});
+
+test('avatar: over 2 MB is rejected', async () => {
+  const noise = await sharp({ create: { width: 1500, height: 1500, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 60 } } }).png().toBuffer();
+  assert.ok(noise.length > 2 * 1024 * 1024, 'test image is big enough');
+  assert.equal((await call('POST', '/api/me/avatar', { form: imageForm(noise), cookie: aliceCookie })).status, 400);
+});
+
+test('moderation: a normal user cannot delete users or their pictures; unknown ids need admin first', async () => {
+  const bobId = (await call('GET', '/api/me', { cookie: bobCookie })).data.id;
+  assert.equal((await call('DELETE', `/api/users/${bobId}`, { cookie: aliceCookie })).status, 403);
+  assert.equal((await call('DELETE', `/api/users/${bobId}`)).status, 401);
+  assert.equal((await call('DELETE', `/api/users/${bobId}/avatar`, { cookie: aliceCookie })).status, 403);
+  assert.equal((await call('GET', '/api/me', { cookie: bobCookie })).data.nickname, 'Bob', 'bob is still there');
+});
+
+test('reactions: a non-default emoji from the picker list is accepted (if emoji-data.json exists)', async () => {
+  const cfg = (await call('GET', '/api/config')).data;
+  assert.ok(Array.isArray(cfg.emojiData));
+  const pick = cfg.emojiData[0]?.emojis[0]?.e;
+  if (!pick) return console.log('     (no emoji-data.json, nothing to check)');
+  const r = await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: pick }, cookie: bobCookie });
+  assert.equal(r.status, 200);
+  await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: pick }, cookie: bobCookie }); // toggle off again
+});
+
+if (process.env.TEST_ADMIN_ID && process.env.TEST_ADMIN_PASSWORD) {
+  test('admin: can delete a user with their posts, comments and picture; not themselves; 404 for unknown', async () => {
+    const adminId = process.env.TEST_ADMIN_ID;
+    const adminPass = process.env.TEST_ADMIN_PASSWORD;
+    await execFileAsync(process.execPath, [path.join(__dirname, 'create-admin.js'), adminId, adminPass, 'Moderator'],
+      { env: { ...process.env, DB_FILE } });
+    const admin = await call('POST', '/api/login', { body: { userId: adminId, password: adminPass } });
+    const me = (await call('GET', '/api/me', { cookie: admin.cookie })).data;
+    assert.equal(me.is_admin, true);
+    const victim = await call('POST', '/api/register', { body: { nickname: 'Victim', userId: `victim_${suffix}`, password: 'secret3' } });
+    const vid = (await call('GET', '/api/me', { cookie: victim.cookie })).data.id;
+    const av = await call('POST', '/api/me/avatar', { form: imageForm(PNG), cookie: victim.cookie });
+    const post = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'v.png', 'doomed'), cookie: victim.cookie });
+    const file = (await call('GET', '/api/memes?sort=new')).data.memes.find((m) => m.id === post.data.id).file;
+    const cf = new FormData();
+    cf.append('body', 'doomed comment');
+    await call('POST', `/api/memes/${memeId}/comments`, { form: cf, cookie: victim.cookie });
+    assert.equal((await call('DELETE', `/api/users/${vid}/avatar`, { cookie: admin.cookie })).status, 200);
+    assert.equal((await fetch(BASE + av.data.avatar)).status, 404);
+    assert.equal((await call('DELETE', `/api/users/${me.id}`, { cookie: admin.cookie })).status, 400);
+    assert.equal((await call('DELETE', '/api/users/999999999', { cookie: admin.cookie })).status, 404);
+    assert.equal((await call('DELETE', `/api/users/${vid}`, { cookie: admin.cookie })).status, 200);
+    assert.equal((await call('GET', '/api/me', { cookie: victim.cookie })).data, null, 'session gone');
+    assert.equal((await call('GET', '/api/memes?sort=new')).data.memes.some((m) => m.id === post.data.id), false);
+    assert.equal((await fetch(BASE + file)).status, 404, 'post image removed');
+    const comments = (await call('GET', `/api/memes/${memeId}/comments`)).data;
+    assert.equal(comments.some((c) => c.body === 'doomed comment'), false);
+    assert.equal((await call('POST', '/api/login', { body: { userId: `victim_${suffix}`, password: 'secret3' } })).status, 401);
+  });
+} else {
+  skip('admin can delete a user (skipped: set TEST_ADMIN_ID and TEST_ADMIN_PASSWORD)', async () => {});
+}
+
 // ---- sessions ----
 // ---- custom emojis ----
 const emojiForm = (name, buf, type = 'image/png', fname = 'e.png') => {
@@ -496,7 +607,7 @@ test('emojis: upload is shrunk to fit 128x128, listed with defaults, and served 
   assert.equal(up.status, 200, JSON.stringify(up.data));
   assert.equal(up.data.name, name, 'name is lower-cased and colons are dropped');
   const list = (await call('GET', '/api/emojis', { cookie: aliceCookie })).data;
-  assert.deepEqual(list.defaults, ['😂', '👍', '❤️', '🔥', '💀', '😢']);
+  assert.deepEqual(list.defaults, ['😂', '💀', '🤡', '🗿', '🫠', '😭']);
   const mine = list.custom.find((e) => e.name === name);
   assert.ok(mine, 'new emoji is listed');
   assert.equal(mine.can_delete, true);

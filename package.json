@@ -2,7 +2,7 @@
   "name": "annon-meme",
   "version": "1.0.0",
   "private": true,
-  "description": "Memeboard: an anonymous internal meme board",
+  "description": "privatekotha: an anonymous internal meme board",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

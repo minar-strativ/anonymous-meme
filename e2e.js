@@ -58,6 +58,7 @@ async function signUp(page, nickname, userId) {
 
     await step('react with an emoji; the button shows as pressed', async () => {
       const post = alice.locator('article.meme', { hasText: caption });
+      await post.hover(); // reaction buttons with no count show on hover, as for a real user
       await post.getByRole('button', { name: 'React with 😂' }).click();
       await alice.waitForFunction((c) => {
         const art = [...document.querySelectorAll('article.meme')].find((a) => a.textContent.includes(c));
@@ -65,9 +66,17 @@ async function signUp(page, nickname, userId) {
       }, caption);
     });
 
+    const confirmOk = async (page) => { await page.waitForSelector('#confirm-dialog[open]'); await page.click('#confirm-ok'); };
+    const openComments = async (page, post) => {
+      await post.locator('button.comment-toggle', { hasText: '💬' }).click();
+      await page.waitForSelector('#thread-panel:not([hidden])');
+      return page.locator('#thread-panel');
+    };
     const emojiName = `e_${suffix}`;
     const emojiCode = `:${emojiName}:`;
     const openPickerOn = async (page, root) => {
+      // Reactions and the add-reaction button show when the post is hovered, as they do for a real user.
+      await root.hover();
       await root.locator('.more-emoji').first().click();
       await page.waitForSelector('.emoji-picker .emo');
     };
@@ -84,6 +93,7 @@ async function signUp(page, nickname, userId) {
     await step('add a custom emoji from the picker', async () => {
       const post = alice.locator('article.meme', { hasText: caption });
       await openPickerOn(alice, post);
+      if (!(await alice.locator('.emoji-picker .picker-form').isVisible())) await alice.click('.emoji-picker .picker-add summary');
       await alice.fill('.emoji-picker .picker-form input[type=text]', emojiName);
       // Through the real button and its file dialog, as a person would, not by setting the file directly.
       const [chooser] = await Promise.all([alice.waitForEvent('filechooser'), alice.click('.emoji-picker .picker-form .choose')]);
@@ -98,7 +108,9 @@ async function signUp(page, nickname, userId) {
       const post = alice.locator('article.meme', { hasText: caption });
       await openPickerOn(alice, post);
       await alice.click(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`);
-      const btn = alice.locator('article.meme', { hasText: caption }).getByRole('button', { name: `React with ${emojiCode}` });
+      const postEl = alice.locator('article.meme', { hasText: caption });
+      await postEl.hover();
+      const btn = postEl.getByRole('button', { name: `React with ${emojiCode}` });
       await btn.waitFor();
       assert.equal(await btn.getAttribute('aria-pressed'), 'true');
       assert.equal(await btn.locator('img.emoji').count(), 1, 'drawn as an image');
@@ -110,8 +122,7 @@ async function signUp(page, nickname, userId) {
 
     await step('insert the custom emoji into a comment; it shows as an image', async () => {
       const post = alice.locator('article.meme', { hasText: caption });
-      await post.locator('button.comment-toggle', { hasText: '💬' }).click();
-      const box = post.locator('.comments');
+      const box = await openComments(alice, post);
       await box.locator('.comment-form button[aria-label="Insert emoji"]').last().click();
       await alice.click(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`);
       assert.match(await box.locator('.comment-form input[type=text]').last().inputValue(), new RegExp(emojiCode));
@@ -120,7 +131,7 @@ async function signUp(page, nickname, userId) {
       await sent.first().waitFor();
       assert.equal((await sent.first().locator('.c-body').textContent()).trim(), '', 'the text is replaced by the image');
       // Leave the panel closed, as the next steps expect to open it themselves.
-      await post.locator('button.comment-toggle', { hasText: '💬' }).click();
+      await alice.click('#thread-close');
       await box.waitFor({ state: 'hidden' });
     });
 
@@ -146,8 +157,7 @@ async function signUp(page, nickname, userId) {
 
     await step('attach an image to a comment and send it', async () => {
       const post = alice.locator('article.meme', { hasText: caption });
-      await post.locator('button.comment-toggle', { hasText: '💬' }).click();
-      const box = post.locator('.comments');
+      const box = await openComments(alice, post);
       // Click the real "Add image" control and pick the file in its dialog, as a person would.
       const [chooser] = await Promise.all([alice.waitForEvent('filechooser'), box.locator('.comment-form label.attach').last().click()]);
       await chooser.setFiles(img);
@@ -163,7 +173,7 @@ async function signUp(page, nickname, userId) {
     });
 
     await step('pressing Enter in the comment box sends the comment', async () => {
-      const box = alice.locator('article.meme', { hasText: caption }).locator('.comments');
+      const box = alice.locator('#thread-panel');
       const field = box.locator('.comment-form input[type=text]').last();
       await field.fill('sent with enter');
       await field.press('Enter');
@@ -171,40 +181,38 @@ async function signUp(page, nickname, userId) {
     });
 
     await step('delete your own comment (confirm dialog accepted)', async () => {
-      const post = alice.locator('article.meme', { hasText: caption });
-      const box = post.locator('.comments');
-      alice.once('dialog', (d) => d.accept());
+      const box = alice.locator('#thread-panel');
       await box.locator('.comment', { hasText: 'picture comment' }).getByRole('button', { name: 'Delete this comment' }).click();
+      await confirmOk(alice);
       await box.locator('.comment', { hasText: 'picture comment' }).waitFor({ state: 'detached' });
+      await alice.click('#thread-close');
     });
 
     await step('comment and reply', async () => {
       await signUp(bob, 'Bob', bobId);
       bobWho = (await bob.textContent('#who-name')).replace('Hi, ', '');
       const post = bob.locator('article.meme', { hasText: caption });
-      await post.locator('button.comment-toggle', { hasText: '💬' }).click();
-      const box = post.locator('.comments');
+      const box = await openComments(bob, post);
       await box.locator('.comment-form input[type=text]').last().fill('nice one');
       await box.locator('.comment-form button', { hasText: 'Send' }).last().click();
       await box.locator('.comment', { hasText: 'nice one' }).waitFor();
       await box.locator('.comment', { hasText: 'nice one' }).getByRole('button', { name: /Reply/ }).click();
-      await box.locator('.comment', { hasText: 'nice one' }).locator('.comment-form input[type=text]').first().fill('thanks Alice');
-      await box.locator('.comment', { hasText: 'nice one' }).locator('.comment-form button', { hasText: 'Send' }).first().click();
-      await box.locator('.comment.reply', { hasText: 'thanks Alice' }).waitFor();
+      // The reply opens the thread panel on the right.
+      const panel = bob.locator('#thread-panel');
+      await panel.waitFor();
+      await panel.locator('#thread-composer input[type=text]').fill('thanks Alice');
+      await panel.locator('#thread-composer button', { hasText: 'Send' }).click();
+      await panel.locator('.comment.reply', { hasText: 'thanks Alice' }).waitFor();
+      await panel.getByRole('button', { name: 'Close thread' }).click();
+      await panel.waitFor({ state: 'hidden' });
+      await openComments(bob, post);
+      await panel.locator('.thread-summary', { hasText: '1 reply' }).waitFor();
+      await bob.click('#thread-close');
     });
 
     await step('you cannot delete other people\'s posts or comments', async () => {
       const post = bob.locator('article.meme', { hasText: caption });
       assert.equal(await post.getByRole('button', { name: 'Delete this post' }).count(), 0);
-    });
-
-    await step('search finds the post by caption and the filter can be cleared', async () => {
-      await bob.fill('#search input', caption);
-      await bob.press('#search input', 'Enter');
-      await bob.waitForFunction((c) => [...document.querySelectorAll('article.meme')].every((a) => a.textContent.includes(c)), caption);
-      await bob.waitForFunction(() => document.querySelector('#filter').textContent.includes('Search:'));
-      await bob.getByRole('button', { name: 'Clear' }).click();
-      await bob.waitForFunction(() => document.querySelector('#filter').hidden);
     });
 
     await step('click an author to see only their posts', async () => {
@@ -225,15 +233,15 @@ async function signUp(page, nickname, userId) {
       await bob.keyboard.press('Escape');
 
       await openPickerOn(alice, alice.locator('article.meme', { hasText: caption }));
-      alice.once('dialog', (d) => d.accept());
       await alice.click(`.emoji-picker .emo-del[aria-label="Delete ${emojiCode}"]`);
+      await confirmOk(alice);
       await alice.waitForSelector(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`, { state: 'detached' });
       await alice.keyboard.press('Escape');
       await alice.waitForFunction((c) => !document.querySelector(`button[aria-label="React with ${c}"]`), emojiCode);
       // The comment and the title keep the text, but it is plain text now.
       await alice.waitForFunction(() => document.querySelectorAll('img.emoji').length === 0);
-      alice.once('dialog', (d) => d.accept());
       await alice.locator('article.meme', { hasText: `emoji post ${suffix}` }).getByRole('button', { name: 'Delete this post' }).click();
+      await confirmOk(alice);
       await alice.waitForFunction((s) => ![...document.querySelectorAll('article.meme')].some((a) => a.textContent.includes(s)), `emoji post ${suffix}`);
     });
 
@@ -308,8 +316,8 @@ async function signUp(page, nickname, userId) {
       await alice.waitForFunction(() => document.querySelector('#who-name').textContent.startsWith('Hi,'));
       await alice.waitForSelector('article.meme');
       const post = alice.locator('article.meme', { hasText: caption });
-      alice.once('dialog', (d) => d.accept());
       await post.getByRole('button', { name: 'Delete this post' }).click();
+      await confirmOk(alice);
       await alice.waitForFunction((c) => ![...document.querySelectorAll('article.meme')].some((a) => a.textContent.includes(c)), caption);
     });
 

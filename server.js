@@ -10,7 +10,18 @@ const { rateLimit } = require('express-rate-limit');
 
 const PORT = process.env.PORT || 3000;
 const UPLOAD_DIR = path.join(__dirname, 'uploads');
-const EMOJIS = ['😂', '👍', '❤️', '🔥', '💀', '😢'];
+const AVATAR_DIR = path.join(UPLOAD_DIR, 'avatars');
+const EMOJIS = ['😂', '💀', '🤡', '🗿', '🫠', '😭'];
+// Every emoji a reaction may use, from the picker's data file. Missing or malformed: only the defaults work.
+let EMOJI_DATA = [];
+const ALL_EMOJIS = new Set(EMOJIS);
+try {
+  EMOJI_DATA = JSON.parse(fs.readFileSync(path.join(__dirname, 'public', 'emoji-data.json'), 'utf8')).categories;
+  for (const c of EMOJI_DATA) for (const e of c.emojis) ALL_EMOJIS.add(e.e);
+} catch (err) {
+  EMOJI_DATA = [];
+  console.warn(`emoji-data.json not usable (${err.message}); only the default reactions are allowed`);
+}
 const PAGE_SIZE = 10;
 const COMMENT_PAGE = 20;
 const IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
@@ -21,7 +32,7 @@ const LOCK_AFTER = 5;
 // Checked against when a user ID doesn't exist, so unknown IDs cost the same time as real ones.
 const DUMMY_HASH = `${'0'.repeat(32)}:${'0'.repeat(128)}`;
 
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(AVATAR_DIR, { recursive: true });
 const db = new DatabaseSync(process.env.DB_FILE || path.join(__dirname, 'forum.db'));
 db.exec(`
 PRAGMA foreign_keys = ON;
@@ -32,7 +43,8 @@ CREATE TABLE IF NOT EXISTS users (
   user_id TEXT NOT NULL UNIQUE,
   pw_hash TEXT NOT NULL,
   created INTEGER NOT NULL,
-  is_admin INTEGER NOT NULL DEFAULT 0
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  avatar TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
@@ -109,6 +121,9 @@ if (!columns('login_failures').includes('last')) {
 if (!columns('users').includes('is_admin')) {
   db.exec(`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`);
 }
+if (!columns('users').includes('avatar')) {
+  db.exec(`ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`);
+}
 // Indexes go after the migrations: parent_id may only exist once they have run.
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_comments_meme ON comments(meme_id);
@@ -177,13 +192,17 @@ const imageUpload = (fields) => multer({
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields, parts: fields + 1, fieldSize: 2048, fieldNameSize: 100 },
   fileFilter: (req, file, cb) => cb(null, IMAGE_MIME.has(file.mimetype)),
 });
-const upload = imageUpload(1);
-const commentUpload = imageUpload(2);
+const upload = imageUpload(2); // caption and gifUrl
+const commentUpload = imageUpload(3); // body, parentId and gifUrl
 
 const app = express();
+// One proxy (Caddy) sits in front of the app, so the real client IP is the one it adds to X-Forwarded-For.
+// Without this, the login rate limit would count every visitor as the proxy's address.
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '10kb' }));
 app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); next(); });
 app.use(express.static(path.join(__dirname, 'public')));
+app.use('/uploads/avatars', express.static(AVATAR_DIR));
 app.use('/uploads', express.static(UPLOAD_DIR));
 
 // Who is calling? Session cookie -> user (or null for guests).
@@ -193,7 +212,7 @@ app.use((req, res, next) => {
   req.user = null;
   if (req.sid) {
     req.user = db.prepare(`
-      SELECT u.id, u.user_id, u.nickname, u.tag, u.is_admin FROM sessions s JOIN users u ON u.id = s.uid
+      SELECT u.id, u.user_id, u.nickname, u.tag, u.is_admin, u.avatar FROM sessions s JOIN users u ON u.id = s.uid
       WHERE s.token = ? AND s.expires > ?`).get(req.sid, now()) ?? null;
   }
   next();
@@ -258,7 +277,12 @@ const memeOr404 = (req, res) => {
 };
 
 // ---- auth ----
-app.get('/api/me', (req, res) => res.json(req.user ? { nickname: req.user.nickname, tag: req.user.tag } : null));
+const avatarUrl = (file) => (file ? `/uploads/avatars/${file}` : null);
+const withAvatar = ({ avatar, ...row }) => ({ ...row, avatar: avatarUrl(avatar) });
+app.get('/api/me', (req, res) => res.json(req.user ? {
+  id: req.user.id, nickname: req.user.nickname, tag: req.user.tag,
+  avatar: avatarUrl(req.user.avatar), is_admin: req.user.is_admin === 1,
+} : null));
 
 app.post('/api/register', authLimiter, async (req, res) => {
   const nickname = cleanNickname(req.body?.nickname);
@@ -323,15 +347,70 @@ async function saveImage(buffer) {
   return filename;
 }
 
+// ---- GIFs: Giphy search, proxied so the key stays on the server (GIPHY_API_KEY in .env) ----
+const GIPHY_KEY = process.env.GIPHY_API_KEY || '';
+const GIPHY_HOST = /^media\d*\.giphy\.com$/;
+const MAX_GIF = 5 * 1024 * 1024;
+
+app.get('/api/gifs', requireUser, async (req, res) => {
+  if (!GIPHY_KEY) return res.status(503).json({ error: 'GIF search is not set up on this server' });
+  const q = String(req.query.q ?? '').trim().slice(0, 60);
+  if (!q) return res.json({ gifs: [] });
+  const url = new URL('https://api.giphy.com/v1/gifs/search');
+  url.search = new URLSearchParams({ api_key: GIPHY_KEY, q, limit: '24', rating: 'pg-13' });
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return res.status(502).json({ error: 'GIF search failed. Try again in a moment.' });
+    const body = await r.json();
+    res.json({
+      gifs: body.data.map((g) => ({
+        id: g.id,
+        title: g.title,
+        preview: g.images.fixed_width_small.url,
+        url: g.images.downsized.url,
+      })),
+    });
+  } catch {
+    res.status(502).json({ error: 'GIF search failed. Try again in a moment.' });
+  }
+});
+
+// Downloads a GIF picked from search. Only Giphy's media host is allowed, and the bytes must really be a GIF.
+async function saveRemoteGif(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'https:' || !GIPHY_HOST.test(u.hostname)) return null;
+  let buf;
+  try {
+    const r = await fetch(u, { signal: AbortSignal.timeout(10000), redirect: 'error' });
+    if (!r.ok) return null;
+    const len = Number(r.headers.get('content-length') || 0);
+    if (len > MAX_GIF) return null;
+    buf = Buffer.from(await r.arrayBuffer());
+  } catch {
+    return null;
+  }
+  if (buf.length > MAX_GIF || buf.subarray(0, 4).toString('latin1') !== 'GIF8') return null;
+  const filename = crypto.randomBytes(16).toString('hex') + '.gif';
+  await fs.promises.writeFile(path.join(UPLOAD_DIR, filename), buf);
+  return filename;
+}
+
 // ---- memes ----
-const SELECT_AUTHOR = 'u.nickname, u.tag';
+const SELECT_AUTHOR = 'u.nickname, u.tag, u.avatar, u.id AS author_id';
 
 app.post('/api/memes', requireUser, upload.single('image'), async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'Pick an image (jpg, png, gif or webp, max 5 MB)' });
-  const filename = await saveImage(req.file.buffer);
-  if (!filename) return res.status(400).json({ error: 'That file is not a valid image' });
-
+  // A post needs a title, an image, or both. An image-only post stores an empty caption.
   const caption = String(req.body?.caption ?? '').trim().slice(0, 200);
+  let filename = '';
+  if (req.file) {
+    filename = await saveImage(req.file.buffer);
+    if (!filename) return res.status(400).json({ error: 'That file is not a valid image' });
+  } else if (req.body?.gifUrl) {
+    filename = await saveRemoteGif(String(req.body.gifUrl));
+    if (!filename) return res.status(400).json({ error: 'That GIF could not be added. Pick another one.' });
+  }
+  if (!caption && !filename) return res.status(400).json({ error: 'Write a title or attach an image' });
   const r = db.prepare('INSERT INTO memes (uid, caption, file, created) VALUES (?, ?, ?, ?)')
     .run(req.user.id, caption, filename, now());
   res.json({ id: Number(r.lastInsertRowid) });
@@ -383,9 +462,9 @@ app.get('/api/memes', (req, res) => {
   }
   res.json({
     memes: memes.map(({ uid, ...m }) => ({
-      ...m,
+      ...withAvatar(m),
       can_delete: canDelete(req.user, uid),
-      file: `/uploads/${m.file}`,
+      file: m.file ? `/uploads/${m.file}` : null,
       reactions: counts[m.id] || {},
       mine: mine[m.id] || null,
     })),
@@ -400,7 +479,7 @@ app.get('/api/memes', (req, res) => {
 const EMOJI_NAME = /^[a-z0-9_]{2,24}$/;
 function validEmoji(e) {
   if (typeof e !== 'string') return false;
-  if (EMOJIS.includes(e)) return true;
+  if (ALL_EMOJIS.has(e)) return true;
   const m = /^:([a-z0-9_]{2,24}):$/.exec(e);
   return Boolean(m && db.prepare('SELECT 1 FROM custom_emojis WHERE name = ?').get(m[1]));
 }
@@ -453,7 +532,7 @@ app.get('/api/memes/:id/comments', (req, res) => {
     }
   }
   const items = rows.map(({ uid, ...c }) => ({
-    ...c,
+    ...withAvatar(c),
     can_delete: canDelete(req.user, uid),
     image: c.image ? `/uploads/${c.image}` : null,
     reactions: counts[c.id] || {},
@@ -491,11 +570,14 @@ app.post('/api/memes/:id/comments', requireUser, commentUpload.single('image'), 
   };
   const early = problem();
   if (early) return res.status(early.status).json({ error: early.error });
-  if (!body && !req.file) return res.status(400).json({ error: 'Write something or attach an image' });
+  if (!body && !req.file && !req.body?.gifUrl) return res.status(400).json({ error: 'Write something or attach an image or GIF' });
   let image = null;
   if (req.file) {
     image = await saveImage(req.file.buffer);
     if (!image) return res.status(400).json({ error: 'That file is not a valid image' });
+  } else if (req.body?.gifUrl) {
+    image = await saveRemoteGif(String(req.body.gifUrl));
+    if (!image) return res.status(400).json({ error: 'That GIF could not be added. Pick another one.' });
   }
   // The meme or parent may have been deleted while the image was saving. This check and the insert below run without an await between them.
   const late = problem();
@@ -550,7 +632,7 @@ app.get('/api/emojis', (req, res) => {
     FROM custom_emojis e JOIN users u ON u.id = e.uid ORDER BY e.name`).all();
   res.json({
     defaults: EMOJIS,
-    custom: rows.map(({ uid, file, ...e }) => ({ ...e, url: `/uploads/${file}`, can_delete: canDelete(req.user, uid) })),
+    custom: rows.map(({ uid, file, ...e }) => ({ ...withAvatar(e), url: `/uploads/${file}`, can_delete: canDelete(req.user, uid) })),
   });
 });
 
@@ -597,7 +679,7 @@ app.delete('/api/emojis/:name', requireUser, async (req, res) => {
 });
 
 // Shared settings the frontend needs, so the emoji list and page size live only here.
-app.get('/api/config', (req, res) => res.json({ emojis: EMOJIS, pageSize: PAGE_SIZE }));
+app.get('/api/config', (req, res) => res.json({ emojis: EMOJIS, emojiData: EMOJI_DATA, pageSize: PAGE_SIZE }));
 
 // ---- moderation: authors and admins can delete; files go with the rows that use them ----
 app.delete('/api/memes/:id', requireUser, async (req, res) => {
@@ -622,19 +704,119 @@ app.delete('/api/comments/:id', requireUser, async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---- profile pictures: re-encoded to 256x256 WebP (square crop, first frame of a gif, metadata stripped) ----
+const avatarUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0, parts: 1, fieldNameSize: 100 },
+  fileFilter: (req, file, cb) => cb(null, IMAGE_MIME.has(file.mimetype)),
+});
+async function saveAvatar(buffer) {
+  try {
+    const meta = await sharp(buffer, { limitInputPixels: 40e6 }).metadata();
+    if (!SHARP_EXT[meta.format]) return null;
+    const out = await sharp(buffer, { limitInputPixels: 40e6 })
+      .rotate()
+      .resize(256, 256, { fit: 'cover' })
+      .webp({ quality: 90 })
+      .timeout({ seconds: 10 })
+      .toBuffer();
+    const filename = crypto.randomBytes(16).toString('hex') + '.webp';
+    await fs.promises.writeFile(path.join(AVATAR_DIR, filename), out);
+    return filename;
+  } catch {
+    return null;
+  }
+}
+const removeAvatars = (files) => Promise.all(files.filter(Boolean).map((f) =>
+  fs.promises.unlink(path.join(AVATAR_DIR, f)).catch(() => {})));
+
+app.post('/api/me/avatar', requireUser, avatarUpload.single('image'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Pick an image (jpg, png, gif or webp, max 2 MB)' });
+  const file = await saveAvatar(req.file.buffer);
+  if (!file) return res.status(400).json({ error: 'That file is not a valid image' });
+  const old = db.prepare('SELECT avatar FROM users WHERE id = ?').get(req.user.id)?.avatar;
+  db.prepare('UPDATE users SET avatar = ? WHERE id = ?').run(file, req.user.id);
+  await removeAvatars([old]);
+  res.json({ avatar: avatarUrl(file) });
+});
+
+async function clearAvatar(uid) {
+  const old = db.prepare('SELECT avatar FROM users WHERE id = ?').get(uid)?.avatar;
+  db.prepare(`UPDATE users SET avatar = '' WHERE id = ?`).run(uid);
+  await removeAvatars([old]);
+}
+app.delete('/api/me/avatar', requireUser, async (req, res) => {
+  await clearAvatar(req.user.id);
+  res.json({ ok: true });
+});
+
+// ---- admin only: remove a user's picture, or the whole account ----
+const requireAdmin = (req, res, next) => (req.user?.is_admin === 1 ? next() : res.status(403).json({ error: 'Moderators only' }));
+const userOr404 = (req, res) => {
+  const id = Number(req.params.id);
+  const u = Number.isInteger(id) ? db.prepare('SELECT id, user_id, avatar FROM users WHERE id = ?').get(id) : null;
+  if (!u) res.status(404).json({ error: 'User not found' });
+  return u;
+};
+
+app.delete('/api/users/:id/avatar', requireUser, requireAdmin, async (req, res) => {
+  const u = userOr404(req, res);
+  if (!u) return;
+  await clearAvatar(u.id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/users/:id', requireUser, requireAdmin, async (req, res) => {
+  const u = userOr404(req, res);
+  if (!u) return;
+  if (u.id === req.user.id) return res.status(400).json({ error: 'You cannot delete your own account here' });
+  const id = u.id;
+  // Everything this account owns, plus other people's comments that disappear with its posts or comments.
+  const gone = `uid = ? OR meme_id IN (SELECT id FROM memes WHERE uid = ?) OR parent_id IN (SELECT id FROM comments WHERE uid = ?)`;
+  const files = [
+    ...db.prepare('SELECT file FROM memes WHERE uid = ?').all(id).map((r) => r.file),
+    ...db.prepare(`SELECT image FROM comments WHERE ${gone}`).all(id, id, id).map((r) => r.image),
+    ...db.prepare('SELECT file FROM custom_emojis WHERE uid = ?').all(id).map((r) => r.file),
+  ];
+  const names = db.prepare('SELECT name FROM custom_emojis WHERE uid = ?').all(id).map((r) => `:${r.name}:`);
+  db.exec('BEGIN');
+  try {
+    for (const code of names) {
+      db.prepare('DELETE FROM reactions WHERE emoji = ?').run(code);
+      db.prepare('DELETE FROM comment_reactions WHERE emoji = ?').run(code);
+    }
+    db.prepare('DELETE FROM reactions WHERE uid = ?').run(id);
+    db.prepare('DELETE FROM comment_reactions WHERE uid = ?').run(id);
+    db.prepare('DELETE FROM memes WHERE uid = ?').run(id); // their comments and reactions cascade
+    db.prepare('DELETE FROM comments WHERE uid = ?').run(id); // replies and reactions cascade
+    db.prepare('DELETE FROM custom_emojis WHERE uid = ?').run(id);
+    db.prepare('DELETE FROM sessions WHERE uid = ?').run(id);
+    db.prepare('DELETE FROM notification_seen WHERE uid = ?').run(id);
+    db.prepare('DELETE FROM login_failures WHERE user_id = ?').run(u.user_id);
+    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  await Promise.all([removeUploads(files), removeAvatars([u.avatar])]);
+  announce(req.user.id);
+  res.json({ ok: true });
+});
+
 // ---- notifications: replies to your comments and comments that @mention you (newest 30, never your own) ----
 app.get('/api/notifications', requireUser, (req, res) => {
   const mention = `@${req.user.nickname}#${req.user.tag}`;
   res.json(db.prepare(`
     SELECT * FROM (
-      SELECT 'reply' AS type, c.id AS comment_id, c.meme_id, c.body, c.created, u.nickname, u.tag
+      SELECT 'reply' AS type, c.id AS comment_id, c.meme_id, c.body, c.created, u.nickname, u.tag, u.avatar, u.id AS author_id
       FROM comments c JOIN comments p ON p.id = c.parent_id JOIN users u ON u.id = c.uid
       WHERE p.uid = ? AND c.uid != ?
       UNION ALL
-      SELECT 'mention', c.id, c.meme_id, c.body, c.created, u.nickname, u.tag
+      SELECT 'mention', c.id, c.meme_id, c.body, c.created, u.nickname, u.tag, u.avatar, u.id
       FROM comments c JOIN users u ON u.id = c.uid
       WHERE instr(c.body, ?) > 0 AND c.uid != ?
-    ) ORDER BY created DESC LIMIT 30`).all(req.user.id, req.user.id, mention, req.user.id));
+    ) ORDER BY created DESC LIMIT 30`).all(req.user.id, req.user.id, mention, req.user.id).map(withAvatar));
 });
 
 // When the account last opened its notifications. Stored on the server so every browser agrees on unread counts.
@@ -651,7 +833,7 @@ app.put('/api/notifications/seen', requireUser, (req, res) => {
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
-    return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'Max file size is 5 MB' : err.message });
+    return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? `Max file size is ${req.path.startsWith('/api/me/avatar') ? 2 : 5} MB` : err.message });
   }
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Bad JSON' });
   if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Request too large' });
@@ -659,4 +841,4 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Server error' });
 });
 
-app.listen(PORT, () => console.log(`Memeboard on http://localhost:${PORT}`));
+app.listen(PORT, () => console.log(`privatekotha on http://localhost:${PORT}`));

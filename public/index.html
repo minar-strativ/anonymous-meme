@@ -3,9 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Memeboard</title>
-  <link rel="icon" href="brand/symbol-orange.png">
+  <title>privatekotha</title>
+  <meta name="description" content="privatekotha: post, react to and discuss memes. No fuss, no feed algorithm.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#19171d" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%F0%9F%92%AC%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
+  <style>
+    .skip-link { position: absolute; left: 8px; top: -100px; z-index: 1000; padding: 8px 14px; border-radius: 6px; background: #fff; color: #000; font-weight: 600; text-decoration: none; box-shadow: 0 0 0 2px #1264a3; }
+    .skip-link:focus { top: 8px; }
+  </style>
   <script>
     // Apply the saved or system theme before first paint, so dark mode doesn't flash white.
     (function () {
@@ -17,12 +25,20 @@
   </script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><img class="brand-mark" src="brand/symbol-orange.png" alt=""> Memeboard</div>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <noscript><p style="padding:16px;text-align:center">privatekotha needs JavaScript. Please enable it and reload.</p></noscript>
+  <div class="app">
+  <aside class="sidebar" aria-label="privatekotha sidebar">
+    <div class="brand">privatekotha</div>
+    <div class="side-label">Feeds</div>
+    <nav class="tabs" aria-label="Sort feed">
+      <button class="tab" data-sort="new" aria-pressed="true">New</button>
+      <button class="tab" data-sort="top" aria-pressed="false">Top</button>
+    </nav>
     <div class="account">
-      <button id="theme-btn" class="btn ghost icon" aria-label="Toggle dark mode">🌙</button>
+      <button id="theme-btn" class="btn ghost icon" aria-label="Toggle dark mode"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
       <div class="bell-wrap" id="bell-wrap" hidden>
-        <button id="bell-btn" class="btn ghost icon" aria-label="Notifications" aria-expanded="false" aria-controls="bell-panel">🔔<span id="bell-count" class="badge" hidden>0</span></button>
+        <button id="bell-btn" class="btn ghost icon" aria-label="Notifications" aria-expanded="false" aria-controls="bell-panel"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span id="bell-count" class="badge" hidden>0</span></button>
         <div id="bell-panel" class="bell-panel" hidden></div>
       </div>
       <span id="who-name"></span>
@@ -30,58 +46,94 @@
       <button id="register-btn" class="btn primary">Sign up</button>
       <button id="logout-btn" class="btn ghost" hidden>Log out</button>
     </div>
-  </header>
+  </aside>
 
-  <main class="layout">
+  <main class="layout" id="main" tabindex="-1" aria-labelledby="channel-title">
+    <header class="channel-head"><span class="channel-name" id="channel-title" role="heading" aria-level="1"># privatekotha</span></header>
     <section id="upload-box" class="card create" hidden>
       <form id="upload">
-        <div class="create-head">Post a meme</div>
+        <div class="create-head" role="heading" aria-level="2">Post a meme</div>
         <label class="drop">
-          <input type="file" name="image" accept="image/jpeg,image/png,image/gif,image/webp" required>
-          <span id="drop-label">Choose an image (jpg, png, gif or webp, max 5 MB)</span>
+          <input type="file" name="image" accept="image/jpeg,image/png,image/gif,image/webp">
+          <span id="drop-label">Add an image or drop one here (optional, jpg, png, gif or webp, max 5 MB)</span>
         </label>
         <div class="create-foot">
-          <input type="text" name="caption" maxlength="200" placeholder="Title (optional)">
+          <input type="text" name="caption" maxlength="200" placeholder="Title (optional)" aria-label="Title (optional)">
           <button type="button" id="caption-emoji" class="btn ghost" aria-label="Insert emoji" title="Insert an emoji">☺</button>
+          <button type="button" id="gif-open" class="btn ghost" aria-expanded="false" aria-controls="gif-panel" title="Add a GIF">GIF</button>
           <button class="btn primary">Post</button>
         </div>
         <progress id="upload-progress" max="100" value="0" aria-label="Upload progress" hidden></progress>
       </form>
+      <div id="gif-panel" class="gif-panel" hidden>
+        <label class="gif-search">Search GIFs
+          <input type="search" id="gif-q" maxlength="60" placeholder="Search Giphy" autocomplete="off">
+        </label>
+        <p id="gif-msg" class="gif-msg" role="status"></p>
+        <div id="gif-grid" class="gif-grid"></div>
+        <div id="gif-picked" class="gif-picked"></div>
+      </div>
     </section>
 
-    <form id="search" class="search" role="search">
-      <input type="search" name="q" placeholder="Search captions and people" maxlength="100" aria-label="Search posts">
-      <button class="btn ghost">Search</button>
-    </form>
     <div id="filter" class="filter" hidden></div>
 
-    <nav class="tabs" aria-label="Sort">
-      <button class="tab" data-sort="new" aria-pressed="true">New</button>
-      <button class="tab" data-sort="top" aria-pressed="false">Top</button>
-    </nav>
-
-    <button id="new-banner" class="new-banner" hidden>New activity. Refresh the feed</button>
-    <div id="feed"></div>
+    <button id="new-banner" class="new-banner" hidden>New posts. Click to refresh</button>
+    <div id="feed" aria-label="Memes"></div>
 
     <nav class="pager" aria-label="Pages">
       <button id="prev" class="btn ghost">‹ Prev</button>
-      <span id="page-info"></span>
+      <span id="page-info" aria-live="polite"></span>
       <button id="next" class="btn ghost">Next ›</button>
     </nav>
   </main>
+  <aside id="thread-panel" class="thread-panel" aria-label="Thread" hidden>
+    <header class="thread-head">
+      <div><h2>Thread</h2><p class="thread-channel"># privatekotha</p></div>
+      <button type="button" class="btn ghost icon" id="thread-close" aria-label="Close thread" title="Close">✕</button>
+    </header>
+    <div id="thread-body" class="thread-body"></div>
+    <div id="thread-composer" class="thread-foot"></div>
+  </aside>
+  </div>
 
-  <dialog id="auth">
+  <dialog id="auth" aria-labelledby="auth-title" aria-describedby="auth-sub">
     <form id="auth-form" class="auth-form">
-      <div class="auth-emoji" aria-hidden="true"><img src="brand/symbol-orange.png" alt=""></div>
       <h2 id="auth-title"></h2>
       <p class="auth-sub" id="auth-sub"></p>
-      <input type="text" name="nickname" placeholder="Nickname" maxlength="30">
-      <input type="text" name="userId" placeholder="User ID (3-20: a-z, 0-9, _)" maxlength="20" autocomplete="username" required>
-      <input type="password" name="password" placeholder="Password (min 6)" maxlength="200" autocomplete="current-password" required>
-      <p class="err" id="auth-err"></p>
-      <button class="btn primary block">Continue</button>
+      <input type="text" name="nickname" placeholder="Nickname" aria-label="Nickname" maxlength="30">
+      <input type="text" name="userId" placeholder="User ID (3-20: a-z, 0-9, _)" aria-label="User ID" maxlength="20" autocomplete="username" required>
+      <input type="password" name="password" placeholder="Password (min 6)" aria-label="Password" maxlength="200" autocomplete="current-password" required>
+      <p class="err" id="auth-err" role="alert"></p>
+      <button id="auth-submit" class="btn primary block">Log in</button>
       <button type="button" class="btn link" id="auth-switch"></button>
       <button type="button" class="btn ghost block" id="auth-close">Cancel</button>
+    </form>
+  </dialog>
+
+  <dialog id="lightbox" aria-label="Image preview">
+    <img id="lightbox-img" alt="">
+    <button type="button" id="lightbox-close" aria-label="Close image">✕</button>
+  </dialog>
+
+  <dialog id="profile" aria-labelledby="profile-title">
+    <div class="auth-form profile-body">
+      <h2 id="profile-title">Your profile picture</h2>
+      <div id="profile-pic" class="profile-pic"></div>
+      <label class="btn primary block file-label">Upload picture<input id="profile-file" type="file" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>
+      <p class="auth-sub">JPG, PNG, GIF or WebP, up to 2 MB.</p>
+      <p class="err" id="profile-err" role="alert"></p>
+      <button type="button" class="btn ghost block" id="profile-remove" hidden>Remove picture</button>
+      <button type="button" class="btn ghost block" id="profile-close">Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-msg">
+    <form method="dialog" class="auth-form confirm-body">
+      <p id="confirm-msg"></p>
+      <div class="confirm-actions">
+        <button type="submit" value="cancel" class="btn ghost" id="confirm-cancel">Cancel</button>
+        <button type="submit" value="ok" class="btn btn-danger" id="confirm-ok">Delete</button>
+      </div>
     </form>
   </dialog>
 
