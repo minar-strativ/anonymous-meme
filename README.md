@@ -52,7 +52,7 @@ The project ships a `Dockerfile` and `docker-compose.yml`. The container listens
 
    ```
    memes.example.com {
-       reverse_proxy memeboard:3000
+       reverse_proxy privatekotha:3000
    }
    ```
 
@@ -65,16 +65,16 @@ The project ships a `Dockerfile` and `docker-compose.yml`. The container listens
 5. Create the first admin:
 
    ```bash
-   docker compose exec memeboard node create-admin.js <userId> '<password>' "<Nickname>"
+   docker compose exec privatekotha node create-admin.js <userId> '<password>' "<Nickname>"
    ```
 
-6. Follow the logs: `docker compose logs -f memeboard`
+6. Follow the logs: `docker compose logs -f privatekotha`
 
 Data lives in `./data` (`forum.db`) and `./uploads` (images, including `uploads/avatars`). Back up both folders.
 
 To move an existing local database: stop the server, copy `forum.db` into `./data/` and the `uploads` folder into `./uploads/`.
 
-The container and service are named `memeboard` on purpose, so existing Caddy routes keep working.
+The container and service are named `privatekotha`, like the other services on the proxy network. Caddy uses `privatekotha:3000`.
 
 ## Setup without Docker
 

@@ -871,3 +871,8 @@ main:focus { outline: none; }
 .comment-attached .attach-name .thumb { width: 56px; height: 42px; margin: 0; border-radius: 6px; object-fit: cover; flex: none; }
 .comment-attached .attach-name:not(:has(.thumb)) { display: none; }
 .comment-attached .attach-clear { flex: none; }
+
+/* ==== GIF preview before posting: a large card, not a thumbnail ==== */
+.gif-picked { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.gif-picked .gif-thumb { width: 200px; height: auto; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+.comment-attached .attach-name .thumb { width: 120px; height: 90px; border-radius: 8px; }

@@ -1,7 +1,7 @@
 services:
-  memeboard:
+  privatekotha:
     build: .
-    container_name: memeboard
+    container_name: privatekotha
     restart: unless-stopped
     env_file:
       - path: .env
@@ -12,7 +12,7 @@ services:
     networks:
       - proxy
     ports:
-      - "8095:3000"  # http://localhost:8095. Caddy can still use memeboard:3000 over the proxy network.
+      - "8095:3000"  # http://localhost:8095. Caddy uses privatekotha:3000 over the proxy network.
 
 networks:
   proxy:
