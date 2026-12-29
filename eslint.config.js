@@ -12,4 +12,9 @@ module.exports = [
     files: ['public/**/*.js'],
     languageOptions: { sourceType: 'script', globals: globals.browser },
   },
+  {
+    // The smoke test runs in Node, but some code is passed into the browser with page.evaluate.
+    files: ['e2e.js'],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+  },
 ];

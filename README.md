@@ -84,6 +84,12 @@ The next `npm start` creates an empty board.
 
 ## Running the tests
 
+Browser smoke test (sign-up, post, react, comment, reply, and the bell). It needs the server running and Chromium once: `npx playwright install chromium`:
+
+```bash
+npm run test:e2e
+```
+
 Lint, from the project folder:
 
 ```bash
