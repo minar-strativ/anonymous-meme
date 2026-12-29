@@ -55,7 +55,15 @@ CREATE TABLE IF NOT EXISTS comments (
   meme_id INTEGER NOT NULL REFERENCES memes(id) ON DELETE CASCADE,
   uid INTEGER NOT NULL REFERENCES users(id),
   body TEXT NOT NULL,
-  created INTEGER NOT NULL
+  created INTEGER NOT NULL,
+  parent_id INTEGER REFERENCES comments(id) ON DELETE CASCADE,
+  image TEXT
+);
+CREATE TABLE IF NOT EXISTS comment_reactions (
+  comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  uid INTEGER NOT NULL REFERENCES users(id),
+  emoji TEXT NOT NULL,
+  PRIMARY KEY (comment_id, uid)
 );
 `);
 
@@ -69,6 +77,12 @@ if (!columns('users').includes('tag')) {
 }
 if (!columns('sessions').includes('expires')) {
   db.exec(`ALTER TABLE sessions ADD COLUMN expires INTEGER NOT NULL DEFAULT 0`);
+}
+if (!columns('comments').includes('parent_id')) {
+  db.exec(`ALTER TABLE comments ADD COLUMN parent_id INTEGER REFERENCES comments(id) ON DELETE CASCADE`);
+}
+if (!columns('comments').includes('image')) {
+  db.exec(`ALTER TABLE comments ADD COLUMN image TEXT`);
 }
 // Nicknames saved before '#' was stripped would make "nickname#tag" ambiguous. Idempotent, so safe on every start.
 db.exec(`UPDATE users SET nickname = replace(nickname, '#', '') WHERE instr(nickname, '#') > 0`);
@@ -120,11 +134,14 @@ const authLimiter = rateLimit({
   message: { error: 'Too many attempts, try again in 15 minutes' },
 });
 
-const upload = multer({
+// fields = how many non-file form fields the route accepts (a comment sends body and parentId)
+const imageUpload = (fields) => multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 1, parts: 2, fieldSize: 2048, fieldNameSize: 100 },
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields, parts: fields + 1, fieldSize: 2048, fieldNameSize: 100 },
   fileFilter: (req, file, cb) => cb(null, IMAGE_MIME.has(file.mimetype)),
 });
+const upload = imageUpload(1);
+const commentUpload = imageUpload(2);
 
 const app = express();
 app.use(express.json({ limit: '10kb' }));
@@ -192,32 +209,38 @@ app.post('/api/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+// Checks the real format before decoding (so SVG and other formats never reach the re-encode), strips metadata by re-encoding, and writes the file. Returns its name, or null if the bytes aren't a supported image.
+async function saveImage(buffer) {
+  let meta;
+  try {
+    meta = await sharp(buffer, { limitInputPixels: 40e6 }).metadata();
+  } catch {
+    return null;
+  }
+  if (!SHARP_EXT[meta.format]) return null;
+  let out;
+  try {
+    out = await sharp(buffer, { animated: true, limitInputPixels: 40e6 })
+      .rotate()
+      .timeout({ seconds: 10 })
+      .toBuffer({ resolveWithObject: true });
+  } catch {
+    return null;
+  }
+  const ext = SHARP_EXT[out.info.format];
+  if (!ext) return null;
+  const filename = crypto.randomBytes(16).toString('hex') + ext;
+  await fs.promises.writeFile(path.join(UPLOAD_DIR, filename), out.data);
+  return filename;
+}
+
 // ---- memes ----
 const SELECT_AUTHOR = 'u.nickname, u.tag';
 
 app.post('/api/memes', requireUser, upload.single('image'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Pick an image (jpg, png, gif or webp, max 5 MB)' });
-  // Re-encoding drops EXIF/GPS metadata and proves the bytes really are an image. Keeps animation for gif and webp.
-  // Check the real format before decoding, so SVG and other formats sharp can read never reach the re-encode.
-  let meta;
-  try {
-    meta = await sharp(req.file.buffer, { limitInputPixels: 40e6 }).metadata();
-  } catch {
-    return res.status(400).json({ error: 'That file is not a valid image' });
-  }
-  if (!SHARP_EXT[meta.format]) return res.status(400).json({ error: 'Unsupported image type' });
-  let out;
-  try {
-    out = await sharp(req.file.buffer, { animated: true, limitInputPixels: 40e6 })
-      .rotate()
-      .timeout({ seconds: 10 })
-      .toBuffer({ resolveWithObject: true });
-  } catch {
-    return res.status(400).json({ error: 'That file is not a valid image' });
-  }
-  const ext = SHARP_EXT[out.info.format];
-  const filename = crypto.randomBytes(16).toString('hex') + ext;
-  await fs.promises.writeFile(path.join(UPLOAD_DIR, filename), out.data);
+  const filename = await saveImage(req.file.buffer);
+  if (!filename) return res.status(400).json({ error: 'That file is not a valid image' });
 
   const caption = String(req.body?.caption ?? '').trim().slice(0, 200);
   const r = db.prepare('INSERT INTO memes (uid, caption, file, created) VALUES (?, ?, ?, ?)')
@@ -260,38 +283,112 @@ app.get('/api/memes', (req, res) => {
   });
 });
 
-// toggle: same emoji again removes it, a different emoji replaces it
+// Same emoji again removes the reaction, a different emoji replaces it. Table and column names are constants below, never user input.
+function toggleReaction(table, idCol, id, uid, emoji) {
+  const cur = db.prepare(`SELECT emoji FROM ${table} WHERE ${idCol} = ? AND uid = ?`).get(id, uid);
+  if (cur?.emoji === emoji) {
+    db.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND uid = ?`).run(id, uid);
+  } else {
+    db.prepare(`INSERT OR REPLACE INTO ${table} (${idCol}, uid, emoji) VALUES (?, ?, ?)`).run(id, uid, emoji);
+  }
+}
+
 app.put('/api/memes/:id/react', requireUser, (req, res) => {
   const id = memeOr404(req, res);
   if (id === null) return;
   const emoji = req.body?.emoji;
   if (!EMOJIS.includes(emoji)) return res.status(400).json({ error: 'Unknown reaction' });
-  const cur = db.prepare('SELECT emoji FROM reactions WHERE meme_id = ? AND uid = ?').get(id, req.user.id);
-  if (cur?.emoji === emoji) {
-    db.prepare('DELETE FROM reactions WHERE meme_id = ? AND uid = ?').run(id, req.user.id);
-  } else {
-    db.prepare('INSERT OR REPLACE INTO reactions (meme_id, uid, emoji) VALUES (?, ?, ?)').run(id, req.user.id, emoji);
-  }
+  toggleReaction('reactions', 'meme_id', id, req.user.id, emoji);
   res.json({ ok: true });
 });
 
 // ---- comments ----
+const commentOr404 = (req, res) => {
+  const id = Number(req.params.id);
+  if (Number.isInteger(id) && db.prepare('SELECT 1 FROM comments WHERE id = ?').get(id)) return id;
+  res.status(404).json({ error: 'Comment not found' });
+  return null;
+};
+
 app.get('/api/memes/:id/comments', (req, res) => {
   const id = memeOr404(req, res);
   if (id === null) return;
-  res.json(db.prepare(`
-    SELECT c.body, c.created, ${SELECT_AUTHOR}
+  const rows = db.prepare(`
+    SELECT c.id, c.parent_id, c.body, c.created, c.image, ${SELECT_AUTHOR}
     FROM comments c JOIN users u ON u.id = c.uid
-    WHERE c.meme_id = ? ORDER BY c.id`).all(id));
+    WHERE c.meme_id = ? ORDER BY c.id`).all(id);
+  const counts = {};
+  for (const r of db.prepare(`
+    SELECT cr.comment_id, cr.emoji, COUNT(*) AS n FROM comment_reactions cr
+    JOIN comments c ON c.id = cr.comment_id WHERE c.meme_id = ?
+    GROUP BY cr.comment_id, cr.emoji`).all(id)) {
+    (counts[r.comment_id] ??= {})[r.emoji] = r.n;
+  }
+  const mine = {};
+  if (req.user) {
+    for (const r of db.prepare(`
+      SELECT cr.comment_id, cr.emoji FROM comment_reactions cr
+      JOIN comments c ON c.id = cr.comment_id WHERE c.meme_id = ? AND cr.uid = ?`).all(id, req.user.id)) {
+      mine[r.comment_id] = r.emoji;
+    }
+  }
+  res.json(rows.map((c) => ({
+    ...c,
+    image: c.image ? `/uploads/${c.image}` : null,
+    reactions: counts[c.id] || {},
+    mine: mine[c.id] || null,
+  })));
 });
 
-app.post('/api/memes/:id/comments', requireUser, (req, res) => {
+// Replies go one level deep: a reply's parent must be a top-level comment on the same meme.
+// A comment can be text, an image, or both. Form posts carry body, parentId and an optional image file.
+app.post('/api/memes/:id/comments', requireUser, commentUpload.single('image'), async (req, res) => {
   const id = memeOr404(req, res);
   if (id === null) return;
   const body = String(req.body?.body ?? '').trim().slice(0, 500);
-  if (!body) return res.status(400).json({ error: 'Comment is empty' });
-  db.prepare('INSERT INTO comments (meme_id, uid, body, created) VALUES (?, ?, ?, ?)').run(id, req.user.id, body, now());
+  const rawParent = req.body?.parentId;
+  const parentId = rawParent == null || rawParent === '' ? null : Number(rawParent);
+  if (parentId !== null) {
+    const parent = Number.isInteger(parentId)
+      ? db.prepare('SELECT parent_id FROM comments WHERE id = ? AND meme_id = ?').get(parentId, id)
+      : null;
+    if (!parent) return res.status(400).json({ error: 'Reply target not found' });
+    if (parent.parent_id !== null) return res.status(400).json({ error: 'Replies go one level deep' });
+  }
+  if (!body && !req.file) return res.status(400).json({ error: 'Write something or attach an image' });
+  // Saved only after the checks above, so a rejected comment leaves no file behind.
+  let image = null;
+  if (req.file) {
+    image = await saveImage(req.file.buffer);
+    if (!image) return res.status(400).json({ error: 'That file is not a valid image' });
+  }
+  const r = db.prepare('INSERT INTO comments (meme_id, uid, body, created, parent_id, image) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(id, req.user.id, body, now(), parentId, image);
+  res.json({ ok: true, id: Number(r.lastInsertRowid) });
+});
+
+app.put('/api/comments/:id/react', requireUser, (req, res) => {
+  const id = commentOr404(req, res);
+  if (id === null) return;
+  const emoji = req.body?.emoji;
+  if (!EMOJIS.includes(emoji)) return res.status(400).json({ error: 'Unknown reaction' });
+  toggleReaction('comment_reactions', 'comment_id', id, req.user.id, emoji);
   res.json({ ok: true });
+});
+
+// ---- notifications: replies to your comments and comments that @mention you (newest 30, never your own) ----
+app.get('/api/notifications', requireUser, (req, res) => {
+  const mention = `@${req.user.nickname}#${req.user.tag}`;
+  res.json(db.prepare(`
+    SELECT * FROM (
+      SELECT 'reply' AS type, c.id AS comment_id, c.meme_id, c.body, c.created, u.nickname, u.tag
+      FROM comments c JOIN comments p ON p.id = c.parent_id JOIN users u ON u.id = c.uid
+      WHERE p.uid = ? AND c.uid != ?
+      UNION ALL
+      SELECT 'mention', c.id, c.meme_id, c.body, c.created, u.nickname, u.tag
+      FROM comments c JOIN users u ON u.id = c.uid
+      WHERE instr(c.body, ?) > 0 AND c.uid != ?
+    ) ORDER BY created DESC LIMIT 30`).all(req.user.id, req.user.id, mention, req.user.id));
 });
 
 app.use((err, req, res, next) => {
