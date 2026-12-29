@@ -190,12 +190,15 @@ function paintPicker() {
 
 function emojiUploadForm() {
   const nameInput = el('input', { type: 'text', placeholder: 'name, e.g. party_parrot', maxLength: 24, autocomplete: 'off', 'aria-label': 'Emoji name' });
-  const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', hidden: true });
-  const choose = el('button', { type: 'button', className: 'btn ghost', textContent: 'Choose image', onclick: () => file.click() });
-  file.onchange = () => { choose.textContent = file.files[0] ? file.files[0].name : 'Choose image'; };
+  // The file input sits inside the label, so the browser opens the file dialog itself. A script calling click() on a
+  // display:none input is blocked by some browsers.
+  const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', className: 'file-hidden' });
+  const chooseText = el('span', { textContent: 'Choose image' });
+  const choose = el('label', { className: 'btn ghost choose' }, chooseText, file);
+  file.onchange = () => { chooseText.textContent = file.files[0] ? file.files[0].name : 'Choose image'; };
   const add = el('button', { type: 'submit', className: 'btn primary', textContent: 'Add' });
   const msg = el('p', { className: 'picker-msg', role: 'status', textContent: 'jpg, png, gif or webp, up to 512 KB. Shown at up to 128 px.' });
-  const form = el('form', { className: 'picker-form' }, nameInput, choose, file, add, msg);
+  const form = el('form', { className: 'picker-form' }, nameInput, choose, add, msg);
   form.onsubmit = async (e) => {
     e.preventDefault();
     if (!file.files[0]) { msg.textContent = 'Choose an image first.'; return; }
@@ -306,23 +309,25 @@ async function postComment(text, parentId, ctx, file = null) {
 // Text box, image attach button and Send. Used for new comments and for replies.
 function composer(placeholder, onSend, disabled = !me) {
   const input = el('input', { type: 'text', placeholder, maxLength: 500, disabled });
-  const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', hidden: true });
+  // The input lives inside the label, so the browser opens the file dialog itself (no script click needed).
+  const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', className: 'file-hidden', disabled });
   const picked = el('span', { className: 'attach-name' });
   const emojiBtn = el('button', { type: 'button', className: 'btn ghost attach', textContent: '☺', title: 'Insert an emoji', 'aria-label': 'Insert emoji', disabled });
   emojiBtn.onclick = () => openPicker(emojiBtn, (code) => insertAtCursor(input, code.startsWith(':') ? `${code} ` : code));
-  const attach = el('button', { className: 'btn ghost attach', textContent: 'Add image', title: 'Add an image to your comment (jpg, png, gif or webp, max 5 MB)', disabled, onclick: () => file.click() });
+  const attachText = el('span', { textContent: 'Add image' });
+  const attach = el('label', { className: `btn ghost attach choose${disabled ? ' is-disabled' : ''}`, title: 'Add an image to your comment (jpg, png, gif or webp, max 5 MB)' }, attachText, file);
   const clear = el('button', { className: 'attach-clear', textContent: '✕', 'aria-label': 'Remove image', hidden: true,
     onclick: () => { file.value = ''; file.onchange(); } });
   file.onchange = () => {
     const f = file.files[0];
     picked.textContent = f ? f.name : '';
     clear.hidden = !f;
-    attach.textContent = f ? 'Change image' : 'Add image';
+    attachText.textContent = f ? 'Change image' : 'Add image';
   };
   const send = el('button', { className: 'btn primary', textContent: 'Send', disabled, onclick: () => onSend(input.value, file.files[0] ?? null) });
   // Enter sends too, except while an input method (IME) is still composing a character.
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send.click(); } });
-  return el('div', { className: 'comment-form' }, input, emojiBtn, attach, picked, clear, file, send);
+  return el('div', { className: 'comment-form' }, input, emojiBtn, attach, picked, clear, send);
 }
 
 async function reactComment(id, emoji, ctx) {

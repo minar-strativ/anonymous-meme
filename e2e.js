@@ -85,7 +85,10 @@ async function signUp(page, nickname, userId) {
       const post = alice.locator('article.meme', { hasText: caption });
       await openPickerOn(alice, post);
       await alice.fill('.emoji-picker .picker-form input[type=text]', emojiName);
-      await alice.setInputFiles('.emoji-picker .picker-form input[type=file]', img);
+      // Through the real button and its file dialog, as a person would, not by setting the file directly.
+      const [chooser] = await Promise.all([alice.waitForEvent('filechooser'), alice.click('.emoji-picker .picker-form .choose')]);
+      await chooser.setFiles(img);
+      await alice.waitForFunction(() => document.querySelector('.emoji-picker .choose span').textContent.startsWith('smoke-'));
       await alice.click('.emoji-picker .picker-form button[type=submit]');
       await alice.waitForSelector(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`);
       await alice.keyboard.press('Escape');
@@ -145,7 +148,9 @@ async function signUp(page, nickname, userId) {
       const post = alice.locator('article.meme', { hasText: caption });
       await post.locator('button.comment-toggle', { hasText: '💬' }).click();
       const box = post.locator('.comments');
-      await box.locator('.comment-form input[type=file]').last().setInputFiles(img);
+      // Click the real "Add image" control and pick the file in its dialog, as a person would.
+      const [chooser] = await Promise.all([alice.waitForEvent('filechooser'), box.locator('.comment-form label.attach').last().click()]);
+      await chooser.setFiles(img);
       await box.locator('.comment-form .attach-name').last().filter({ hasText: `smoke-${suffix}.png` }).waitFor();
       await box.locator('.comment-form input[type=text]').last().fill('picture comment');
       await box.locator('.comment-form button.primary').last().click();
