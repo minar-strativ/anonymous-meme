@@ -1,8 +1,9 @@
 const $ = (sel) => document.querySelector(sel);
 // Loaded from /api/config at startup, so the server's list is the only one.
 let EMOJIS = [];
-// Mentions look like @nickname#tag. Nicknames can't contain '#', so this pattern is unambiguous.
-const MENTION = /(@[^\s#@]{1,30}#[0-9a-f]{4})/;
+// Mentions look like @nickname#tag. Nicknames can't contain '#', so that pattern is unambiguous.
+// Tokens inside text: an @mention or a :custom_emoji: shortcode.
+const TOKEN = /(@[^\s#@]{1,30}#[0-9a-f]{4}|:[a-z0-9_]{2,24}:)/;
 let me = null;
 // nickname#tag keeps two people with the same nickname apart
 const who = (u) => `${u.nickname}#${u.tag}`;
@@ -16,7 +17,7 @@ const state = { sort: 'new', page: 1, pages: 1, open: new Set(), q: '', by: '' }
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
-    if (k.includes('-')) node.setAttribute(k, v);
+    if (k.includes('-') || k === 'role') node.setAttribute(k, v);
     else node[k] = v;
   }
   node.append(...children);
@@ -86,16 +87,170 @@ function openAuth(mode) {
   $('#auth').showModal();
 }
 
-function renderMeme(m) {
-  const reactBar = el('div', { className: 'reacts' }, ...EMOJIS.map((e) => el('button', {
-    className: m.mine === e ? 'on' : '',
-    textContent: `${e} ${m.reactions[e] || ''}`.trim(),
+// ---- emojis: the defaults, plus custom images people add (written :name: in text) ----
+let CUSTOM = {}; // name -> { url, nickname, tag, can_delete }
+
+async function loadEmojis() {
+  try {
+    const data = await api('GET', '/api/emojis');
+    EMOJIS = data.defaults;
+    CUSTOM = Object.fromEntries(data.custom.map((e) => [e.name, e]));
+  } catch {
+    // keep the last list; the board still works with what it has
+  }
+}
+
+// One emoji as something to show: a default is text, a custom one is its image (or its :name: if it was deleted).
+function emojiNode(code) {
+  const c = code.startsWith(':') ? CUSTOM[code.slice(1, -1)] : null;
+  return c ? el('img', { className: 'emoji', src: c.url, alt: code, title: code }) : code;
+}
+
+// The defaults always show. A custom emoji shows once someone has used it on this post or comment.
+// The last button opens the picker with every emoji on the board.
+function reactionBar(counts, mine, onReact, extraClass = '') {
+  const codes = [...EMOJIS, ...Object.keys(counts).filter((k) => !EMOJIS.includes(k))];
+  const buttons = codes.map((e) => el('button', {
+    className: mine === e ? 'on' : '',
     disabled: !me,
-    title: me ? '' : 'Log in to react',
+    title: me ? (e.startsWith(':') ? e : '') : 'Log in to react',
     'aria-label': `React with ${e}`,
-    'aria-pressed': String(m.mine === e),
-    onclick: () => react(m.id, e),
-  })));
+    'aria-pressed': String(mine === e),
+    onclick: () => onReact(e),
+  }, emojiNode(e), counts[e] ? ` ${counts[e]}` : ''));
+  const more = el('button', { className: 'more-emoji', title: 'More emojis', 'aria-label': 'More emojis', 'aria-haspopup': 'dialog' },
+    '☺', el('span', { className: 'plus', textContent: '+' }));
+  more.onclick = () => openPicker(more, (code) => (me ? onReact(code) : showError('Log in to react')));
+  return el('div', { className: `reacts ${extraClass}`.trim() }, ...buttons, more);
+}
+
+function insertAtCursor(input, text) {
+  if (input.maxLength > 0 && input.value.length + text.length > input.maxLength) return;
+  const start = input.selectionStart ?? input.value.length;
+  input.setRangeText(text, start, input.selectionEnd ?? start, 'end');
+  input.focus();
+}
+
+// ---- emoji picker: every emoji on the board, plus a form to add your own ----
+let picker = null;
+let pickerAnchor = null;
+let pickerPick = null;
+
+function closePicker() {
+  if (picker) picker.remove();
+  picker = null;
+  pickerAnchor = null;
+  pickerPick = null;
+}
+
+function placePicker() {
+  if (!picker || !pickerAnchor.isConnected) return;
+  const a = pickerAnchor.getBoundingClientRect();
+  const w = Math.min(340, window.innerWidth - 16);
+  picker.style.width = `${w}px`;
+  picker.style.left = `${Math.max(8, Math.min(a.left, window.innerWidth - w - 8))}px`;
+  const h = picker.offsetHeight;
+  const below = a.bottom + 6;
+  picker.style.top = `${below + h > window.innerHeight - 8 ? Math.max(8, a.top - h - 6) : below}px`;
+}
+
+async function openPicker(anchor, onPick) {
+  if (picker && pickerAnchor === anchor) return closePicker();
+  closePicker();
+  pickerAnchor = anchor;
+  pickerPick = onPick;
+  picker = el('div', { className: 'emoji-picker', role: 'dialog', 'aria-label': 'Emoji picker', tabIndex: -1 });
+  document.body.append(picker);
+  await loadEmojis(); // fresh list, so emojis added a minute ago are there
+  if (!picker || pickerAnchor !== anchor) return; // closed or replaced while loading
+  paintPicker();
+  placePicker();
+  picker.focus();
+}
+
+function paintPicker() {
+  const pick = (code) => { const f = pickerPick; closePicker(); f(code); };
+  const tile = (code, label) => el('button', { type: 'button', className: 'emo', title: label, 'aria-label': label, onclick: () => pick(code) }, emojiNode(code));
+  const defaults = EMOJIS.map((e) => el('span', { className: 'emo-wrap' }, tile(e, e)));
+  const custom = Object.entries(CUSTOM).map(([name, c]) => {
+    const wrap = el('span', { className: 'emo-wrap' }, tile(`:${name}:`, `:${name}: by ${who(c)}`));
+    if (c.can_delete) wrap.append(el('button', { type: 'button', className: 'emo-del', textContent: '✕', 'aria-label': `Delete :${name}:`, title: 'Delete this emoji', onclick: () => removeEmoji(name) }));
+    return wrap;
+  });
+  picker.replaceChildren(
+    el('div', { className: 'picker-head' },
+      el('span', { className: 'picker-title', textContent: 'Emojis' }),
+      el('button', { type: 'button', className: 'attach-clear', textContent: '✕', 'aria-label': 'Close emoji picker', onclick: closePicker })),
+    el('div', { className: 'emo-grid' }, ...defaults, ...custom),
+    custom.length ? '' : el('p', { className: 'picker-hint', textContent: 'No custom emojis yet. Add the first one below.' }),
+    el('div', { className: 'picker-title', textContent: 'Add your own' }),
+    me ? emojiUploadForm() : el('p', { className: 'picker-hint', textContent: 'Log in to add your own emoji.' }),
+  );
+}
+
+function emojiUploadForm() {
+  const nameInput = el('input', { type: 'text', placeholder: 'name, e.g. party_parrot', maxLength: 24, autocomplete: 'off', 'aria-label': 'Emoji name' });
+  const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', hidden: true });
+  const choose = el('button', { type: 'button', className: 'btn ghost', textContent: 'Choose image', onclick: () => file.click() });
+  file.onchange = () => { choose.textContent = file.files[0] ? file.files[0].name : 'Choose image'; };
+  const add = el('button', { type: 'submit', className: 'btn primary', textContent: 'Add' });
+  const msg = el('p', { className: 'picker-msg', role: 'status', textContent: 'jpg, png, gif or webp, up to 512 KB. Shown at up to 128 px.' });
+  const form = el('form', { className: 'picker-form' }, nameInput, choose, file, add, msg);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (!file.files[0]) { msg.textContent = 'Choose an image first.'; return; }
+    const body = new FormData();
+    body.append('name', nameInput.value);
+    body.append('image', file.files[0]);
+    add.disabled = true;
+    try {
+      const r = await api('POST', '/api/emojis', body);
+      await loadEmojis();
+      if (picker) {
+        paintPicker();
+        picker.querySelector('.picker-msg').textContent = `Added :${r.name}:. Click it to use it.`;
+        placePicker();
+      }
+    } catch (err) {
+      msg.textContent = err.message;
+      add.disabled = false;
+    }
+  };
+  return form;
+}
+
+async function removeEmoji(name) {
+  if (!confirm(`Delete :${name}: for everyone? Reactions that use it are removed too.`)) return;
+  try {
+    await api('DELETE', `/api/emojis/${name}`);
+    await loadEmojis();
+    if (picker) { paintPicker(); placePicker(); }
+    await loadFeed();
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+document.addEventListener('click', (e) => {
+  if (picker && !picker.contains(e.target) && !pickerAnchor.contains(e.target)) closePicker();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !picker) return;
+  const anchor = pickerAnchor;
+  closePicker();
+  anchor.focus();
+});
+window.addEventListener('scroll', placePicker, { passive: true });
+window.addEventListener('resize', placePicker);
+
+// The post box has its own emoji button for the caption.
+$('#caption-emoji').onclick = (e) => {
+  const input = $('#upload input[name=caption]');
+  openPicker(e.currentTarget, (code) => insertAtCursor(input, code.startsWith(':') ? `${code} ` : code));
+};
+
+function renderMeme(m) {
+  const reactBar = reactionBar(m.reactions, m.mine, (e) => react(m.id, e));
 
   const commentBox = el('div', { className: 'comments', hidden: !state.open.has(m.id) });
   const toggle = el('button', {
@@ -116,16 +271,21 @@ function renderMeme(m) {
 
   return el('article', { className: 'meme' },
     el('div', { className: 'meme-head' }, authorLink(m), ` · ${new Date(m.created).toLocaleString()}`),
-    m.caption ? el('h3', { className: 'caption', textContent: m.caption }) : '',
+    m.caption ? el('h3', { className: 'caption' }, ...bodyNodes(m.caption)) : '',
     el('img', { src: m.file, alt: m.caption || 'meme', loading: 'lazy' }),
     el('div', { className: 'actions' }, reactBar, toggle, m.can_delete ? deleteButton(() => removeMeme(m.id), 'post') : ''),
     commentBox,
   );
 }
 
-// Splits a comment into plain text and highlighted @mentions. Odd indexes from split() are the mentions.
+// Splits text into plain text, highlighted @mentions and custom emoji images. Odd indexes from split() are the tokens.
+// A :name: that is not a known emoji stays as plain text.
 function bodyNodes(text) {
-  return text.split(MENTION).map((part, i) => (i % 2 ? el('span', { className: 'mention', textContent: part }) : part));
+  return text.split(TOKEN).map((part, i) => {
+    if (i % 2 === 0) return part;
+    if (part.startsWith('@')) return el('span', { className: 'mention', textContent: part });
+    return CUSTOM[part.slice(1, -1)] ? emojiNode(part) : part;
+  });
 }
 
 async function postComment(text, parentId, ctx, file = null) {
@@ -148,6 +308,8 @@ function composer(placeholder, onSend, disabled = !me) {
   const input = el('input', { type: 'text', placeholder, maxLength: 500, disabled });
   const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', hidden: true });
   const picked = el('span', { className: 'attach-name' });
+  const emojiBtn = el('button', { type: 'button', className: 'btn ghost attach', textContent: '☺', title: 'Insert an emoji', 'aria-label': 'Insert emoji', disabled });
+  emojiBtn.onclick = () => openPicker(emojiBtn, (code) => insertAtCursor(input, code.startsWith(':') ? `${code} ` : code));
   const attach = el('button', { className: 'btn ghost attach', textContent: 'Add image', title: 'Add an image to your comment (jpg, png, gif or webp, max 5 MB)', disabled, onclick: () => file.click() });
   const clear = el('button', { className: 'attach-clear', textContent: '✕', 'aria-label': 'Remove image', hidden: true,
     onclick: () => { file.value = ''; file.onchange(); } });
@@ -160,7 +322,7 @@ function composer(placeholder, onSend, disabled = !me) {
   const send = el('button', { className: 'btn primary', textContent: 'Send', disabled, onclick: () => onSend(input.value, file.files[0] ?? null) });
   // Enter sends too, except while an input method (IME) is still composing a character.
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send.click(); } });
-  return el('div', { className: 'comment-form' }, input, attach, picked, clear, file, send);
+  return el('div', { className: 'comment-form' }, input, emojiBtn, attach, picked, clear, file, send);
 }
 
 async function reactComment(id, emoji, ctx) {
@@ -192,15 +354,7 @@ function commentNode(c, replies, ctx) {
       }
     },
   });
-  const reacts = el('div', { className: 'reacts small' }, ...EMOJIS.map((e) => el('button', {
-    className: c.mine === e ? 'on' : '',
-    textContent: `${e} ${c.reactions[e] || ''}`.trim(),
-    disabled: !me,
-    title: me ? '' : 'Log in to react',
-    'aria-label': `React with ${e}`,
-    'aria-pressed': String(c.mine === e),
-    onclick: () => reactComment(c.id, e, ctx),
-  })));
+  const reacts = reactionBar(c.reactions, c.mine, (e) => reactComment(c.id, e, ctx), 'small');
 
   return el('div', { className: c.parent_id === null ? 'comment' : 'comment reply' },
     el('div', { className: 'c-head' }, authorLink(c), ` · ${new Date(c.created).toLocaleString()}`),
@@ -254,7 +408,7 @@ function paintFilter() {
 
 async function loadFeed(page = state.page) {
   const params = new URLSearchParams({ sort: state.sort, page: String(page), q: state.q, by: state.by });
-  const data = await api('GET', `/api/memes?${params}`);
+  const [data] = await Promise.all([api('GET', `/api/memes?${params}`), loadEmojis()]);
   state.page = data.page;
   state.pages = data.pages;
   $('#feed').replaceChildren(...data.memes.map(renderMeme));
@@ -498,6 +652,7 @@ $('#new-banner').onclick = () => {
 (async () => {
   applyTheme(document.documentElement.dataset.theme === 'dark');
   EMOJIS = (await api('GET', '/api/config')).emojis;
+  await loadEmojis();
   me = await api('GET', '/api/me');
   render();
   await loadFeed();
