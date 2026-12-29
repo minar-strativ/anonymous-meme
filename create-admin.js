@@ -25,8 +25,14 @@ async function main() {
 
   // DB_FILE must match the server's database when it isn't the default forum.db next to this file.
   const db = new DatabaseSync(process.env.DB_FILE || path.join(__dirname, 'forum.db'));
-  const existing = db.prepare('SELECT id FROM users WHERE user_id = ?').get(userId);
+  const existing = db.prepare('SELECT id, pw_hash FROM users WHERE user_id = ?').get(userId);
   if (existing) {
+    // Promote only when the password matches the account, so the wrong account can't be promoted by mistake.
+    const [salt, hash] = existing.pw_hash.split(':');
+    const given = await scrypt(password, salt, 64);
+    if (!crypto.timingSafeEqual(given, Buffer.from(hash, 'hex'))) {
+      throw new Error(`${userId} exists and the password does not match, so it was not changed`);
+    }
     db.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').run(existing.id);
     console.log(`${userId} is now an admin`);
   } else {

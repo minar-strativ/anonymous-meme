@@ -68,7 +68,7 @@ Admins can delete any post or comment. Admin rights can't be granted through the
 node create-admin.js moderator1 'a-strong-password' "Moderator"
 ```
 
-If the user ID already exists, the command makes that account an admin instead. Run it on the machine that hosts the forum, and start the server at least once first so the database exists.
+If the user ID already exists, the command makes that account an admin only when the password you give matches it. A wrong password leaves the account unchanged. Run it on the machine that hosts the forum, and start the server at least once first so the database exists.
 
 ### Resetting all data
 

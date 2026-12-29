@@ -1,5 +1,6 @@
 const $ = (sel) => document.querySelector(sel);
-const EMOJIS = ['😂', '👍', '❤️', '🔥', '💀', '😢'];
+// Loaded from /api/config at startup, so the server's list is the only one.
+let EMOJIS = [];
 // Mentions look like @nickname#tag. Nicknames can't contain '#', so this pattern is unambiguous.
 const MENTION = /(@[^\s#@]{1,30}#[0-9a-f]{4})/;
 let me = null;
@@ -10,11 +11,42 @@ let authMode = 'login';
 const state = { sort: 'new', page: 1, pages: 1, open: new Set() };
 
 // Tiny DOM helper. Text always goes through textContent, so user input can't inject HTML.
+// Keys with a dash (aria-label, data-x) are set as attributes; the rest as properties.
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
-  Object.assign(node, props);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.includes('-')) node.setAttribute(k, v);
+    else node[k] = v;
+  }
   node.append(...children);
   return node;
+}
+
+// Errors show in a live region instead of a blocking alert(), so the page stays usable.
+let toastTimer;
+function showError(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+}
+
+// Upload with progress. fetch() can't report upload progress, so this uses XMLHttpRequest.
+function uploadWithProgress(path, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch { /* non-JSON error page */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.error || 'Upload failed'));
+    };
+    xhr.onerror = () => reject(new Error('Network error. Check your connection and try again.'));
+    xhr.send(form);
+  });
 }
 
 async function api(method, path, body) {
@@ -59,6 +91,8 @@ function renderMeme(m) {
     textContent: `${e} ${m.reactions[e] || ''}`.trim(),
     disabled: !me,
     title: me ? '' : 'Log in to react',
+    'aria-label': `React with ${e}`,
+    'aria-pressed': String(m.mine === e),
     onclick: () => react(m.id, e),
   })));
 
@@ -77,13 +111,13 @@ function renderMeme(m) {
       }
     },
   });
-  if (state.open.has(m.id)) loadComments(m.id, commentBox, toggle).catch((err) => alert(err.message));
+  if (state.open.has(m.id)) loadComments(m.id, commentBox, toggle).catch((err) => showError(err.message));
 
   return el('article', { className: 'meme' },
     el('div', { className: 'meme-head' }, el('b', { textContent: who(m) }), ` · ${new Date(m.created).toLocaleString()}`),
     m.caption ? el('h3', { className: 'caption', textContent: m.caption }) : '',
     el('img', { src: m.file, alt: m.caption || 'meme', loading: 'lazy' }),
-    el('div', { className: 'actions' }, reactBar, toggle, m.can_delete ? deleteButton(() => removeMeme(m.id)) : ''),
+    el('div', { className: 'actions' }, reactBar, toggle, m.can_delete ? deleteButton(() => removeMeme(m.id), 'post') : ''),
     commentBox,
   );
 }
@@ -103,7 +137,7 @@ async function postComment(text, parentId, ctx, file = null) {
     await api('POST', `/api/memes/${ctx.memeId}/comments`, form);
     await ctx.reload();
   } catch (err) {
-    alert(err.message);
+    showError(err.message);
   }
 }
 
@@ -123,7 +157,7 @@ async function reactComment(id, emoji, ctx) {
     await api('PUT', `/api/comments/${id}/react`, { emoji });
     await ctx.reload();
   } catch (err) {
-    alert(err.message);
+    showError(err.message);
   }
 }
 
@@ -152,6 +186,8 @@ function commentNode(c, replies, ctx) {
     textContent: `${e} ${c.reactions[e] || ''}`.trim(),
     disabled: !me,
     title: me ? '' : 'Log in to react',
+    'aria-label': `React with ${e}`,
+    'aria-pressed': String(c.mine === e),
     onclick: () => reactComment(c.id, e, ctx),
   })));
 
@@ -159,7 +195,7 @@ function commentNode(c, replies, ctx) {
     el('div', { className: 'c-head' }, el('b', { textContent: who(c) }), ` · ${new Date(c.created).toLocaleString()}`),
     el('p', { className: 'c-body' }, ...bodyNodes(c.body)),
     c.image ? el('img', { className: 'c-img', src: c.image, alt: 'comment image', loading: 'lazy' }) : '',
-    el('div', { className: 'c-actions' }, reacts, replyBtn, c.can_delete ? deleteButton(() => removeComment(c.id, ctx)) : ''),
+    el('div', { className: 'c-actions' }, reacts, replyBtn, c.can_delete ? deleteButton(() => removeComment(c.id, ctx), 'comment') : ''),
     replyForm,
     replies.length ? el('div', { className: 'replies' }, ...replies.map((r) => commentNode(r, [], ctx))) : '',
   );
@@ -188,8 +224,8 @@ async function loadFeed(page = state.page) {
 }
 
 // Shown only when the server says the signed-in user may delete this item (author or admin).
-function deleteButton(onclick) {
-  return el('button', { className: 'comment-toggle danger', textContent: '🗑 Delete', onclick });
+function deleteButton(onclick, what) {
+  return el('button', { className: 'comment-toggle danger', textContent: '🗑 Delete', 'aria-label': `Delete this ${what}`, onclick });
 }
 
 async function removeMeme(id) {
@@ -199,7 +235,7 @@ async function removeMeme(id) {
     state.open.delete(id);
     await loadFeed();
   } catch (err) {
-    alert(err.message);
+    showError(err.message);
   }
 }
 
@@ -209,7 +245,7 @@ async function removeComment(id, ctx) {
     await api('DELETE', `/api/comments/${id}`);
     await ctx.reload();
   } catch (err) {
-    alert(err.message);
+    showError(err.message);
   }
 }
 
@@ -218,7 +254,7 @@ async function react(id, emoji) {
     await api('PUT', `/api/memes/${id}/react`, { emoji });
     await loadFeed();
   } catch (err) {
-    alert(err.message);
+    showError(err.message);
   }
 }
 
@@ -282,14 +318,17 @@ function paintPanel(seenBefore) {
 
 $('#bell-btn').onclick = async () => {
   const panel = $('#bell-panel');
+  const expanded = $('#bell-btn');
   if (!panel.hidden) {
     panel.hidden = true;
+    expanded.setAttribute('aria-expanded', 'false');
     return;
   }
   await refreshNotes();
   const seenBefore = getSeen();
   paintPanel(seenBefore);
   panel.hidden = false;
+  expanded.setAttribute('aria-expanded', 'true');
   setSeen(Date.now());
   paintBadge();
 };
@@ -325,21 +364,46 @@ $('#logout-btn').onclick = async () => {
   await loadFeed();
 };
 
-$('#upload').onsubmit = async (e) => {
-  e.preventDefault();
-  try {
-    await api('POST', '/api/memes', new FormData(e.target));
-    e.target.reset();
-    $('#drop-label').textContent = 'Choose an image (jpg, png, gif or webp, max 5 MB)';
-    await loadFeed(1);
-  } catch (err) {
-    alert(err.message);
-  }
+const DROP_TEXT = 'Choose an image or drop one here (jpg, png, gif or webp, max 5 MB)';
+const fileInput = $('#upload input[type=file]');
+fileInput.onchange = (e) => {
+  const f = e.target.files[0];
+  $('#drop-label').textContent = f ? `Selected: ${f.name}` : DROP_TEXT;
 };
 
-$('#upload input[type=file]').onchange = (e) => {
-  const f = e.target.files[0];
-  $('#drop-label').textContent = f ? `Selected: ${f.name}` : 'Choose an image (jpg, png, gif or webp, max 5 MB)';
+// Drag-and-drop onto the drop zone. Dropped files go into the same file input the form reads.
+const dropZone = $('#upload label.drop');
+for (const type of ['dragenter', 'dragover']) {
+  dropZone.addEventListener(type, (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+}
+for (const type of ['dragleave', 'drop']) {
+  dropZone.addEventListener(type, () => dropZone.classList.remove('dragover'));
+}
+dropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  if (!e.dataTransfer.files.length) return;
+  fileInput.files = e.dataTransfer.files;
+  fileInput.dispatchEvent(new Event('change'));
+});
+
+$('#upload').onsubmit = async (e) => {
+  e.preventDefault();
+  const bar = $('#upload-progress');
+  const button = e.target.querySelector('button');
+  bar.hidden = false;
+  bar.value = 0;
+  button.disabled = true;
+  try {
+    await uploadWithProgress('/api/memes', new FormData(e.target), (fraction) => { bar.value = Math.round(fraction * 100); });
+    e.target.reset();
+    $('#drop-label').textContent = DROP_TEXT;
+    await loadFeed(1);
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    bar.hidden = true;
+    button.disabled = false;
+  }
 };
 
 document.querySelectorAll('.tab').forEach((tab) => {
@@ -355,6 +419,7 @@ $('#next').onclick = () => { loadFeed(state.page + 1); window.scrollTo({ top: 0 
 
 (async () => {
   applyTheme(document.documentElement.dataset.theme === 'dark');
+  EMOJIS = (await api('GET', '/api/config')).emojis;
   me = await api('GET', '/api/me');
   render();
   await loadFeed();

@@ -21,7 +21,7 @@
     <div class="account">
       <button id="theme-btn" class="btn ghost icon" aria-label="Toggle dark mode">🌙</button>
       <div class="bell-wrap" id="bell-wrap" hidden>
-        <button id="bell-btn" class="btn ghost icon" aria-label="Notifications">🔔<span id="bell-count" class="badge" hidden>0</span></button>
+        <button id="bell-btn" class="btn ghost icon" aria-label="Notifications" aria-expanded="false" aria-controls="bell-panel">🔔<span id="bell-count" class="badge" hidden>0</span></button>
         <div id="bell-panel" class="bell-panel" hidden></div>
       </div>
       <span id="who-name"></span>
@@ -43,6 +43,7 @@
           <input type="text" name="caption" maxlength="200" placeholder="Title (optional)">
           <button class="btn primary">Post</button>
         </div>
+        <progress id="upload-progress" max="100" value="0" aria-label="Upload progress" hidden></progress>
       </form>
     </section>
 
@@ -74,6 +75,8 @@
       <button type="button" class="btn ghost block" id="auth-close">Cancel</button>
     </form>
   </dialog>
+
+  <div id="toast" class="toast" role="alert" hidden></div>
 
   <script src="app.js"></script>
 </body>

@@ -411,6 +411,9 @@ app.put('/api/comments/:id/react', requireUser, (req, res) => {
   res.json({ ok: true });
 });
 
+// Shared settings the frontend needs, so the emoji list and page size live only here.
+app.get('/api/config', (req, res) => res.json({ emojis: EMOJIS, pageSize: PAGE_SIZE }));
+
 // ---- moderation: authors and admins can delete; files go with the rows that use them ----
 app.delete('/api/memes/:id', requireUser, async (req, res) => {
   const id = memeOr404(req, res);

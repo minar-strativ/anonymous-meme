@@ -354,6 +354,12 @@ test('pagination: 10 per page, pages do not overlap, bad or out-of-range page is
   assert.equal((await call('GET', '/api/memes?page=abc')).data.page, 1);
 });
 
+test('config: the emoji list the frontend uses comes from the server', async () => {
+  const cfg = (await call('GET', '/api/config')).data;
+  assert.deepEqual(cfg.emojis, ['😂', '👍', '❤️', '🔥', '💀', '😢']);
+  assert.equal(cfg.pageSize, 10);
+});
+
 // ---- moderation (after pagination: deletes remove rows, so they go near the end) ----
 test('delete meme: only the author can; deleting removes the post and its file', async () => {
   const up = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'del.png', 'to delete'), cookie: aliceCookie });
