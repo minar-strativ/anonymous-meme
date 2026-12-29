@@ -533,7 +533,7 @@ function gifSearch(onPick) {
 
 // Text box, emoji, image or GIF attach, and Send. Used for new comments and for replies.
 function composer(placeholder, onSend, disabled = !me) {
-  const input = el('input', { type: 'text', placeholder, maxLength: 500, disabled, 'aria-label': placeholder });
+  const input = el('input', { type: 'text', placeholder, maxLength: 500, disabled, autocomplete: 'off', 'aria-label': placeholder });
   // The input lives inside the label, so the browser opens the file dialog itself (no script click needed).
   const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', className: 'file-hidden', disabled });
   const picked = el('span', { className: 'attach-name' });
