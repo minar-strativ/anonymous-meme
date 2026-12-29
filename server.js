@@ -10,7 +10,8 @@ const { rateLimit } = require('express-rate-limit');
 
 const PORT = process.env.PORT || 3000;
 const UPLOAD_DIR = path.join(__dirname, 'uploads');
-const EMOJIS = ['😂', '👍', '❤️', '🔥', '💀'];
+const EMOJIS = ['😂', '👍', '❤️', '🔥', '💀', '😢'];
+const PAGE_SIZE = 10;
 const IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 const SHARP_EXT = { jpeg: '.jpg', png: '.png', gif: '.gif', webp: '.webp' };
 const SESSION_MS = 30 * 864e5;
@@ -69,6 +70,8 @@ if (!columns('users').includes('tag')) {
 if (!columns('sessions').includes('expires')) {
   db.exec(`ALTER TABLE sessions ADD COLUMN expires INTEGER NOT NULL DEFAULT 0`);
 }
+// Nicknames saved before '#' was stripped would make "nickname#tag" ambiguous. Idempotent, so safe on every start.
+db.exec(`UPDATE users SET nickname = replace(nickname, '#', '') WHERE instr(nickname, '#') > 0`);
 
 const now = () => Date.now();
 const scrypt = promisify(crypto.scrypt);
@@ -81,9 +84,9 @@ async function checkPassword(pw, stored) {
   return crypto.timingSafeEqual(await scrypt(pw, salt, 64), Buffer.from(hex, 'hex'));
 }
 const cleanUserId = (v) => String(v ?? '').trim().toLowerCase();
-// Strip control and invisible characters, normalise look-alike Unicode, cap length by characters not bytes.
+// Strip control and invisible characters and '#' (it separates nickname from tag), normalise look-alike Unicode, cap length by characters not bytes.
 const cleanNickname = (v) => Array.from(
-  String(v ?? '').normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu, '').trim(),
+  String(v ?? '').normalize('NFKC').replace(/[#\p{Cc}\p{Cf}]/gu, '').trim(),
 ).slice(0, 30).join('');
 
 function startSession(res, uid) {
@@ -173,12 +176,11 @@ app.post('/api/register', authLimiter, async (req, res) => {
 app.post('/api/login', authLimiter, async (req, res) => {
   const userId = cleanUserId(req.body?.userId);
   if (isLocked(userId)) return res.status(429).json({ error: 'Too many failed attempts. Try again in 15 minutes' });
+  // Count the attempt before hashing, so parallel requests can't all get past LOCK_AFTER. A success clears it below.
+  recordFailure(userId);
   const row = db.prepare('SELECT id, nickname, tag, pw_hash FROM users WHERE user_id = ?').get(userId);
   const ok = await checkPassword(String(req.body?.password ?? ''), row?.pw_hash ?? DUMMY_HASH);
-  if (!row || !ok) {
-    recordFailure(userId);
-    return res.status(401).json({ error: 'Wrong user ID or password' });
-  }
+  if (!row || !ok) return res.status(401).json({ error: 'Wrong user ID or password' });
   failures.delete(userId);
   startSession(res, row.id);
   res.json({ nickname: row.nickname, tag: row.tag });
@@ -196,16 +198,24 @@ const SELECT_AUTHOR = 'u.nickname, u.tag';
 app.post('/api/memes', requireUser, upload.single('image'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Pick an image (jpg, png, gif or webp, max 5 MB)' });
   // Re-encoding drops EXIF/GPS metadata and proves the bytes really are an image. Keeps animation for gif and webp.
+  // Check the real format before decoding, so SVG and other formats sharp can read never reach the re-encode.
+  let meta;
+  try {
+    meta = await sharp(req.file.buffer, { limitInputPixels: 40e6 }).metadata();
+  } catch {
+    return res.status(400).json({ error: 'That file is not a valid image' });
+  }
+  if (!SHARP_EXT[meta.format]) return res.status(400).json({ error: 'Unsupported image type' });
   let out;
   try {
     out = await sharp(req.file.buffer, { animated: true, limitInputPixels: 40e6 })
       .rotate()
+      .timeout({ seconds: 10 })
       .toBuffer({ resolveWithObject: true });
   } catch {
     return res.status(400).json({ error: 'That file is not a valid image' });
   }
   const ext = SHARP_EXT[out.info.format];
-  if (!ext) return res.status(400).json({ error: 'Unsupported image type' });
   const filename = crypto.randomBytes(16).toString('hex') + ext;
   await fs.promises.writeFile(path.join(UPLOAD_DIR, filename), out.data);
 
@@ -219,11 +229,15 @@ app.get('/api/memes', (req, res) => {
   const order = req.query.sort === 'top'
     ? '(SELECT COUNT(*) FROM reactions r WHERE r.meme_id = m.id) DESC, m.id DESC'
     : 'm.id DESC';
+  const total = db.prepare('SELECT COUNT(*) AS n FROM memes').get().n;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  // Out-of-range or junk page numbers are clamped rather than rejected.
+  const page = Math.min(Math.max(1, Number.parseInt(req.query.page, 10) || 1), pages);
   const memes = db.prepare(`
     SELECT m.id, m.caption, m.file, m.created, ${SELECT_AUTHOR},
            (SELECT COUNT(*) FROM comments c WHERE c.meme_id = m.id) AS comment_count
     FROM memes m JOIN users u ON u.id = m.uid
-    ORDER BY ${order} LIMIT 50`).all();
+    ORDER BY ${order} LIMIT ? OFFSET ?`).all(PAGE_SIZE, (page - 1) * PAGE_SIZE);
 
   const counts = {};
   for (const r of db.prepare('SELECT meme_id, emoji, COUNT(*) AS n FROM reactions GROUP BY meme_id, emoji').all()) {
@@ -233,12 +247,17 @@ app.get('/api/memes', (req, res) => {
   if (req.user) {
     for (const r of db.prepare('SELECT meme_id, emoji FROM reactions WHERE uid = ?').all(req.user.id)) mine[r.meme_id] = r.emoji;
   }
-  res.json(memes.map((m) => ({
-    ...m,
-    file: `/uploads/${m.file}`,
-    reactions: counts[m.id] || {},
-    mine: mine[m.id] || null,
-  })));
+  res.json({
+    memes: memes.map((m) => ({
+      ...m,
+      file: `/uploads/${m.file}`,
+      reactions: counts[m.id] || {},
+      mine: mine[m.id] || null,
+    })),
+    page,
+    pages,
+    total,
+  });
 });
 
 // toggle: same emoji again removes it, a different emoji replaces it
