@@ -155,13 +155,20 @@ app.use((req, res, next) => {
   req.user = null;
   if (req.sid) {
     req.user = db.prepare(`
-      SELECT u.id, u.nickname, u.tag FROM sessions s JOIN users u ON u.id = s.uid
+      SELECT u.id, u.user_id, u.nickname, u.tag FROM sessions s JOIN users u ON u.id = s.uid
       WHERE s.token = ? AND s.expires > ?`).get(req.sid, now()) ?? null;
   }
   next();
 });
 
 const requireUser = (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Log in first' }));
+
+// Admins are listed by user ID in ADMIN_USER_IDS (comma-separated), e.g. ADMIN_USER_IDS=moderator1 npm start
+const ADMINS = new Set((process.env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+const canDelete = (user, authorUid) => Boolean(user && (user.id === authorUid || ADMINS.has(user.user_id)));
+// Files come from our own random names in the database, never from request input.
+const removeUploads = (files) => Promise.all(files.filter(Boolean).map((f) =>
+  fs.promises.unlink(path.join(UPLOAD_DIR, f)).catch(() => {})));
 
 const memeOr404 = (req, res) => {
   const id = Number(req.params.id);
@@ -257,7 +264,7 @@ app.get('/api/memes', (req, res) => {
   // Out-of-range or junk page numbers are clamped rather than rejected.
   const page = Math.min(Math.max(1, Number.parseInt(req.query.page, 10) || 1), pages);
   const memes = db.prepare(`
-    SELECT m.id, m.caption, m.file, m.created, ${SELECT_AUTHOR},
+    SELECT m.id, m.uid, m.caption, m.file, m.created, ${SELECT_AUTHOR},
            (SELECT COUNT(*) FROM comments c WHERE c.meme_id = m.id) AS comment_count
     FROM memes m JOIN users u ON u.id = m.uid
     ORDER BY ${order} LIMIT ? OFFSET ?`).all(PAGE_SIZE, (page - 1) * PAGE_SIZE);
@@ -271,8 +278,9 @@ app.get('/api/memes', (req, res) => {
     for (const r of db.prepare('SELECT meme_id, emoji FROM reactions WHERE uid = ?').all(req.user.id)) mine[r.meme_id] = r.emoji;
   }
   res.json({
-    memes: memes.map((m) => ({
+    memes: memes.map(({ uid, ...m }) => ({
       ...m,
+      can_delete: canDelete(req.user, uid),
       file: `/uploads/${m.file}`,
       reactions: counts[m.id] || {},
       mine: mine[m.id] || null,
@@ -314,7 +322,7 @@ app.get('/api/memes/:id/comments', (req, res) => {
   const id = memeOr404(req, res);
   if (id === null) return;
   const rows = db.prepare(`
-    SELECT c.id, c.parent_id, c.body, c.created, c.image, ${SELECT_AUTHOR}
+    SELECT c.id, c.uid, c.parent_id, c.body, c.created, c.image, ${SELECT_AUTHOR}
     FROM comments c JOIN users u ON u.id = c.uid
     WHERE c.meme_id = ? ORDER BY c.id`).all(id);
   const counts = {};
@@ -332,8 +340,9 @@ app.get('/api/memes/:id/comments', (req, res) => {
       mine[r.comment_id] = r.emoji;
     }
   }
-  res.json(rows.map((c) => ({
+  res.json(rows.map(({ uid, ...c }) => ({
     ...c,
+    can_delete: canDelete(req.user, uid),
     image: c.image ? `/uploads/${c.image}` : null,
     reactions: counts[c.id] || {},
     mine: mine[c.id] || null,
@@ -373,6 +382,29 @@ app.put('/api/comments/:id/react', requireUser, (req, res) => {
   const emoji = req.body?.emoji;
   if (!EMOJIS.includes(emoji)) return res.status(400).json({ error: 'Unknown reaction' });
   toggleReaction('comment_reactions', 'comment_id', id, req.user.id, emoji);
+  res.json({ ok: true });
+});
+
+// ---- moderation: authors and admins can delete; files go with the rows that use them ----
+app.delete('/api/memes/:id', requireUser, async (req, res) => {
+  const id = memeOr404(req, res);
+  if (id === null) return;
+  const meme = db.prepare('SELECT uid, file FROM memes WHERE id = ?').get(id);
+  if (!canDelete(req.user, meme.uid)) return res.status(403).json({ error: 'You can only delete your own posts' });
+  const commentImages = db.prepare('SELECT image FROM comments WHERE meme_id = ?').all(id).map((r) => r.image);
+  db.prepare('DELETE FROM memes WHERE id = ?').run(id); // comments and reactions cascade
+  await removeUploads([meme.file, ...commentImages]);
+  res.json({ ok: true });
+});
+
+app.delete('/api/comments/:id', requireUser, async (req, res) => {
+  const id = commentOr404(req, res);
+  if (id === null) return;
+  const comment = db.prepare('SELECT uid FROM comments WHERE id = ?').get(id);
+  if (!canDelete(req.user, comment.uid)) return res.status(403).json({ error: 'You can only delete your own comments' });
+  const images = db.prepare('SELECT image FROM comments WHERE id = ? OR parent_id = ?').all(id, id).map((r) => r.image);
+  db.prepare('DELETE FROM comments WHERE id = ?').run(id); // replies and reactions cascade
+  await removeUploads(images);
   res.json({ ok: true });
 });
 
