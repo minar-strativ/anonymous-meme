@@ -272,18 +272,11 @@ themeBtn.onclick = () => {
 };
 
 // ---- notifications ----
-// "Seen" time is kept per account, so two people sharing a browser don't share unread counts.
-const seenKey = () => `notifSeen:${who(me)}`;
-function getSeen() {
-  try { return Number(localStorage.getItem(seenKey())) || 0; } catch { return 0; }
-}
-function setSeen(t) {
-  try { localStorage.setItem(seenKey(), String(t)); } catch { /* storage blocked: badge may repeat on reload */ }
-}
-
+// "Seen" time is kept on the server per account, so every browser shows the same unread count.
+let seenTime = 0;
 let notes = [];
 function paintBadge() {
-  const unread = notes.filter((n) => n.created > getSeen()).length;
+  const unread = notes.filter((n) => n.created > seenTime).length;
   const badge = $('#bell-count');
   badge.textContent = unread > 99 ? '99+' : unread;
   badge.hidden = unread === 0;
@@ -292,14 +285,28 @@ function paintBadge() {
 async function refreshNotes() {
   if (!me) {
     notes = [];
+    seenTime = 0;
     paintBadge();
     return;
   }
   try {
-    notes = await api('GET', '/api/notifications');
+    const [list, seen] = await Promise.all([
+      api('GET', '/api/notifications'),
+      api('GET', '/api/notifications/seen'),
+    ]);
+    notes = list;
+    seenTime = seen.seen;
     paintBadge();
   } catch {
     // keep the last known list; the next refresh will try again
+  }
+}
+
+async function markSeen() {
+  try {
+    seenTime = (await api('PUT', '/api/notifications/seen')).seen;
+  } catch {
+    // keep the old value; the badge may show again until the next successful save
   }
 }
 
@@ -325,11 +332,11 @@ $('#bell-btn').onclick = async () => {
     return;
   }
   await refreshNotes();
-  const seenBefore = getSeen();
+  const seenBefore = seenTime;
   paintPanel(seenBefore);
   panel.hidden = false;
   expanded.setAttribute('aria-expanded', 'true');
-  setSeen(Date.now());
+  await markSeen();
   paintBadge();
 };
 

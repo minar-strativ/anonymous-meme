@@ -335,6 +335,16 @@ test('notifications: replies and @mentions reach the author; own comments do not
   assert.equal((await call('GET', '/api/notifications')).status, 401);
 });
 
+test('notification read state is saved on the server, per account', async () => {
+  const before = (await call('GET', '/api/notifications/seen', { cookie: aliceCookie })).data.seen;
+  const saved = await call('PUT', '/api/notifications/seen', { cookie: aliceCookie });
+  assert.equal(saved.status, 200);
+  assert.ok(saved.data.seen >= before, 'seen time moves forward');
+  assert.equal((await call('GET', '/api/notifications/seen', { cookie: aliceCookie })).data.seen, saved.data.seen);
+  assert.equal((await call('GET', '/api/notifications/seen', { cookie: bobCookie })).data.seen !== saved.data.seen, true, 'other accounts unaffected');
+  assert.equal((await call('PUT', '/api/notifications/seen')).status, 401);
+});
+
 // ---- pagination (last: it adds memes, which shifts older ones down the feed) ----
 test('pagination: 10 per page, pages do not overlap, bad or out-of-range page is clamped', async () => {
   let total = (await call('GET', '/api/memes')).data.total;

@@ -211,7 +211,7 @@ This is built for an internal trial. Before exposing it outside the office, add:
 - A "log out everywhere" option, which needs a password-change endpoint first
 - HTTPS. The session cookie is not marked `Secure` yet, so it only works safely over HTTPS
 - Shared state across processes: login lockout and rate limits are per process, so run one server instance
-- Notifications are computed on request and read state lives in the browser, so they don't sync across devices
+- Notifications show only the newest 30; older ones drop off the panel
 - New comments and notifications appear only after a refresh
 - Registration reveals whether a user ID is taken (the response says so). Rate limiting slows bulk probing but doesn't prevent it
 - An attacker can lock a known user ID by failing 5 times. The account owner waits 15 minutes

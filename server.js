@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS notification_seen (
+  uid INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  seen INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS memes (
   id INTEGER PRIMARY KEY,
   uid INTEGER NOT NULL REFERENCES users(id),
@@ -450,6 +454,16 @@ app.get('/api/notifications', requireUser, (req, res) => {
       FROM comments c JOIN users u ON u.id = c.uid
       WHERE instr(c.body, ?) > 0 AND c.uid != ?
     ) ORDER BY created DESC LIMIT 30`).all(req.user.id, req.user.id, mention, req.user.id));
+});
+
+// When the account last opened its notifications. Stored on the server so every browser agrees on unread counts.
+const seenAt = (uid) => db.prepare('SELECT seen FROM notification_seen WHERE uid = ?').get(uid)?.seen ?? 0;
+app.get('/api/notifications/seen', requireUser, (req, res) => res.json({ seen: seenAt(req.user.id) }));
+app.put('/api/notifications/seen', requireUser, (req, res) => {
+  const now = Date.now();
+  db.prepare(`INSERT INTO notification_seen (uid, seen) VALUES (?, ?)
+              ON CONFLICT(uid) DO UPDATE SET seen = excluded.seen`).run(req.user.id, now);
+  res.json({ seen: now });
 });
 
 app.use((err, req, res, next) => {
