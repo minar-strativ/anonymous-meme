@@ -890,3 +890,13 @@ main:focus { outline: none; }
 /* ==== video posts: a player in the same place as a picture, and a video icon in the form preview ==== */
 .meme > .meme-video { display: block; width: min(100%, 560px); max-width: calc(100% - 46px); margin: 4px 0 0 46px; border-radius: 8px; background: #000; }
 .thumb.video-thumb { display: inline-grid; place-items: center; width: 56px; height: 56px; border-radius: 8px; background: #2a2622; color: #fff; font-size: 18px; }
+
+/* ==== composer box: title, tools and Post inside one bordered box, like Slack ==== */
+.create-foot {
+  display: grid; grid-template-columns: auto auto 1fr auto; align-items: center; gap: 4px 6px;
+  border: 1px solid var(--line); border-radius: 12px; padding: 6px 8px 8px 14px; background: var(--surface, transparent);
+}
+.create-foot:focus-within { border-color: var(--accent-ink); }
+.create-foot input[name=caption] { grid-column: 1 / -1; border: 0; outline: 0; background: transparent; box-shadow: none; font: inherit; padding: 6px 0; min-width: 0; color: inherit; }
+.create-foot .btn { margin: 0; }
+.create-foot button.primary { grid-column: 4; }
