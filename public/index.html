@@ -7,49 +7,57 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>Strativ Meme Forum</h1>
-    <div class="who">
+  <header class="topbar">
+    <div class="brand"><span aria-hidden="true">😂</span> Strativ Meme Forum</div>
+    <div class="account">
       <span id="who-name"></span>
-      <button id="login-btn">Log in</button>
-      <button id="register-btn">Register</button>
-      <button id="logout-btn" hidden>Log out</button>
+      <button id="login-btn" class="btn ghost">Log in</button>
+      <button id="register-btn" class="btn primary">Sign up</button>
+      <button id="logout-btn" class="btn ghost" hidden>Log out</button>
     </div>
   </header>
 
-  <main>
-    <section id="upload-box" hidden>
+  <main class="layout">
+    <section id="upload-box" class="card create" hidden>
       <form id="upload">
-        <input type="file" name="image" accept="image/jpeg,image/png,image/gif,image/webp" required>
-        <input type="text" name="caption" maxlength="200" placeholder="Caption (optional)">
-        <button>Post meme</button>
+        <div class="create-head">Create a post</div>
+        <label class="drop">
+          <input type="file" name="image" accept="image/jpeg,image/png,image/gif,image/webp" required>
+          <span id="drop-label">Choose an image (jpg, png, gif or webp, max 5 MB)</span>
+        </label>
+        <div class="create-foot">
+          <input type="text" name="caption" maxlength="200" placeholder="Title (optional)">
+          <button class="btn primary">Post</button>
+        </div>
       </form>
     </section>
 
-    <div class="bar">
-      <label>Sort
-        <select id="sort">
-          <option value="new">Newest</option>
-          <option value="top">Most reactions</option>
-        </select>
-      </label>
-    </div>
+    <nav class="tabs" aria-label="Sort">
+      <button class="tab" data-sort="new" aria-pressed="true">New</button>
+      <button class="tab" data-sort="top" aria-pressed="false">Top</button>
+    </nav>
 
     <div id="feed"></div>
+
+    <nav class="pager" aria-label="Pages">
+      <button id="prev" class="btn ghost">‹ Prev</button>
+      <span id="page-info"></span>
+      <button id="next" class="btn ghost">Next ›</button>
+    </nav>
   </main>
 
   <dialog id="auth">
-    <form id="auth-form">
+    <form id="auth-form" class="auth-form">
+      <div class="auth-emoji" aria-hidden="true">😂</div>
       <h2 id="auth-title"></h2>
-      <input type="text" name="nickname" placeholder="Nickname (shown to others)" maxlength="30">
+      <p class="auth-sub" id="auth-sub"></p>
+      <input type="text" name="nickname" placeholder="Nickname" maxlength="30">
       <input type="text" name="userId" placeholder="User ID (3-20: a-z, 0-9, _)" maxlength="20" autocomplete="username" required>
       <input type="password" name="password" placeholder="Password (min 6)" maxlength="200" autocomplete="current-password" required>
       <p class="err" id="auth-err"></p>
-      <div class="row">
-        <button>Submit</button>
-        <button type="button" id="auth-switch"></button>
-        <button type="button" id="auth-close">Cancel</button>
-      </div>
+      <button class="btn primary block">Continue</button>
+      <button type="button" class="btn link" id="auth-switch"></button>
+      <button type="button" class="btn ghost block" id="auth-close">Cancel</button>
     </form>
   </dialog>
 
