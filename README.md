@@ -8,7 +8,8 @@ A small internal meme board. Users create an account with a nickname, user ID an
 - **Memes:** upload jpg, png, gif or webp (max 5 MB) with an optional caption. Uploads are re-encoded on the server, which strips metadata such as EXIF and GPS.
 - **Feed:** sort by newest or most reactions, 10 posts per page with Prev/Next.
 - **Search:** find posts by caption or by the poster's nickname. Click any author name to see only their posts.
-- **Reactions on memes:** six emojis (😂 👍 ❤️ 🔥 💀 😢). Click the same one again to remove it; click another to switch.
+- **Reactions:** six default emojis (😂 👍 ❤️ 🔥 💀 😢) are always shown on posts and comments. Click the same one again to remove it; click another to switch. The ☺+ button opens the emoji picker with every emoji on the board.
+- **Custom emojis:** anyone logged in can add one from the picker: a name plus an image. Use it as a reaction, or write `:name:` in a post title or comment to show it inline. The ☺ button next to the post title and comment boxes inserts one for you. Animated gifs stay animated. You can delete your own emojis; admins can delete any.
 - **Comments:** text (max 500 characters), an image, or both. Comments can be reacted to too.
 - **Replies:** reply to a comment. The reply box pre-fills an `@nickname#tag` mention of the person you're answering, and mentions are highlighted. Replies go one level deep.
 - **Notifications:** the 🔔 button lists replies to your comments and comments that `@mention` you. A badge shows unread items.
@@ -84,7 +85,7 @@ The next `npm start` creates an empty board.
 
 ## Running the tests
 
-Browser test (18 checks): sign-up, posting, reactions, comment images, sending a comment with Enter, replies, deleting your own comments and posts, delete buttons hidden on other people's content, search, author view, the bell, the live banner (and no false banner for your own changes), dark mode, wrong password, guest view, logout, and a phone-sized screen. It needs the server running and Chromium once: `npx playwright install chromium`:
+Browser test (25 checks): sign-up, posting, reactions, adding and using custom emojis (as a reaction, in a comment, in a post title), the emoji picker as a guest, comment images, sending a comment with Enter, replies, deleting your own comments and posts, delete buttons hidden on other people's content, search, author view, the bell, the live banner (and no false banner for your own changes), dark mode, wrong password, guest view, logout, and a phone-sized screen. It needs the server running and Chromium once: `npx playwright install chromium`:
 
 ```bash
 npm run test:e2e
@@ -106,7 +107,7 @@ npm start
 npm test
 ```
 
-Expected output ends with `44/44 passed` (with the admin test enabled; one fewer, plus a skipped line, without it). The tests create their own uniquely named users, memes and comments, so you can run them more than once.
+Expected output ends with `49/49 passed` (with the admin test enabled; one fewer, plus a skipped line, without it). The tests create their own uniquely named users, memes and comments, so you can run them more than once.
 
 Things to know:
 
@@ -188,6 +189,9 @@ anonymous-meme/
 | PUT | `/api/notifications/seen` | yes | Marks notifications seen now and returns `{ seen }` |
 | POST | `/api/memes/:id/comments` | yes | Multipart or JSON: `body`, `parentId` (optional), `image` (optional file) |
 | PUT | `/api/comments/:id/react` | yes | `{ emoji }`, toggles or switches the reaction on a comment |
+| GET | `/api/emojis` | no | `{ defaults, custom }`: the default emojis and every custom one (`name`, `url`, `nickname`, `tag`, `can_delete`) |
+| POST | `/api/emojis` | yes | Multipart form: `name`, `image` (file). Returns `{ ok, name }` |
+| DELETE | `/api/emojis/:name` | author or admin | Deletes the emoji, its file, and every reaction that used it |
 | DELETE | `/api/memes/:id` | author or admin | Deletes the post, its comments and their files |
 | DELETE | `/api/comments/:id` | author or admin | Deletes the comment, its replies and their images |
 | GET | `/api/notifications` | yes | Replies to your comments and comments that mention you (`@nickname#tag`), newest 30 |
@@ -201,6 +205,7 @@ Rules:
 - **Tag:** 4 random hex characters assigned at registration. Shown as `nickname#tag`.
 - **Images (memes and comments):** jpg, png, gif or webp, max 5 MB. Checked by content, not just the file name, then re-encoded to strip metadata.
 - **Comments:** up to 500 characters of text. A comment needs text, an image, or both.
+- **Custom emojis:** the name is 2-24 characters (a-z, 0-9, `_`, stored lowercase) and must be unique. The image is jpg, png, gif or webp, up to 512 KB; it is shrunk to fit 128x128 and re-encoded as webp, which strips metadata. Each person can add 30 and the board holds 300. A reaction must be a default emoji or an existing custom one. In text, `:name:` for an unknown or deleted emoji stays as plain text.
 - **Replies:** the parent must be a top-level comment on the same meme. You can't reply to a reply; the reply box in the UI targets the top-level comment instead.
 - **Notifications:** a mention only counts when the text matches `@nickname#tag` exactly, and you never get notified about your own comments.
 - **Login lockout:** after 5 wrong passwords for one user ID within 15 minutes, login for that ID returns 429 for 15 minutes, even with the right password. Other accounts are not affected. Malformed user IDs get a 401 and aren't counted.
@@ -232,4 +237,6 @@ This is built for an internal trial. Before exposing it outside the office, add:
 - Registration reveals whether a user ID is taken (the response says so). Rate limiting slows bulk probing but doesn't prevent it
 - An attacker can lock a known user ID by failing 5 times. The account owner waits 15 minutes
 - Video uploads aren't supported yet (images only)
+- The emoji picker lists the six defaults and the custom emojis people add. It does not include the full Unicode emoji set, so use your system emoji keyboard for others
+- Custom emoji names are first come, first served, and an emoji can be deleted by its author at any time, which also removes the reactions that used it
 - Deleted IDs can be reused. SQLite reuses the highest ID after a delete. Permissions and the same-meme reply check still apply to each row, so a stale link can't cross posts, but a very old link could point at a new item

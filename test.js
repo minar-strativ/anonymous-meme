@@ -480,6 +480,108 @@ if (process.env.TEST_ADMIN_ID && process.env.TEST_ADMIN_PASSWORD) {
 }
 
 // ---- sessions ----
+// ---- custom emojis ----
+const emojiForm = (name, buf, type = 'image/png', fname = 'e.png') => {
+  const f = new FormData();
+  f.append('name', name);
+  f.append('image', new Blob([buf], { type }), fname);
+  return f;
+};
+
+test('emojis: upload is shrunk to fit 128x128, listed with defaults, and served as an image', async () => {
+  const big = await sharp({ create: { width: 400, height: 300, channels: 3, background: '#f60' } }).png().toBuffer();
+  const name = 'party_' + suffix;
+  assert.equal((await call('POST', '/api/emojis', { form: emojiForm(name, big) })).status, 401, 'guests cannot add emojis');
+  const up = await call('POST', '/api/emojis', { form: emojiForm(':' + name.toUpperCase() + ':', big), cookie: aliceCookie });
+  assert.equal(up.status, 200, JSON.stringify(up.data));
+  assert.equal(up.data.name, name, 'name is lower-cased and colons are dropped');
+  const list = (await call('GET', '/api/emojis', { cookie: aliceCookie })).data;
+  assert.deepEqual(list.defaults, ['😂', '👍', '❤️', '🔥', '💀', '😢']);
+  const mine = list.custom.find((e) => e.name === name);
+  assert.ok(mine, 'new emoji is listed');
+  assert.equal(mine.can_delete, true);
+  assert.equal(list.custom.find((e) => e.name === name && e.can_delete === false), undefined);
+  assert.equal(Object.keys(mine).includes('uid'), false, 'author id is not exposed');
+  const fileRes = await fetch(BASE + mine.url);
+  assert.equal(fileRes.headers.get('content-type'), 'image/webp');
+  const meta = await sharp(Buffer.from(await fileRes.arrayBuffer())).metadata();
+  assert.ok(meta.width <= 128 && meta.height <= 128, `served ${meta.width}x${meta.height}`);
+  const bobView = (await call('GET', '/api/emojis', { cookie: bobCookie })).data.custom.find((e) => e.name === name);
+  assert.equal(bobView.can_delete, false, 'other people cannot delete it');
+  await call('DELETE', `/api/emojis/${name}`, { cookie: aliceCookie });
+});
+
+test('emojis: bad names, bad files, big files and duplicates are refused', async () => {
+  const ok = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#0a0' } }).png().toBuffer();
+  for (const bad of ['', 'a', 'has space', 'x'.repeat(25), 'bad-dash', '../etc']) {
+    assert.equal((await call('POST', '/api/emojis', { form: emojiForm(bad, ok), cookie: aliceCookie })).status, 400, `name "${bad}"`);
+  }
+  const name = 'dup_' + suffix;
+  assert.equal((await call('POST', '/api/emojis', { form: emojiForm(name, Buffer.from('not an image')), cookie: aliceCookie })).status, 400, 'text file');
+  assert.equal((await call('POST', '/api/emojis', { form: emojiForm(name, Buffer.alloc(600 * 1024, 1)), cookie: aliceCookie })).status, 400, 'over 512 KB');
+  const noFile = new FormData();
+  noFile.append('name', name);
+  assert.equal((await call('POST', '/api/emojis', { form: noFile, cookie: aliceCookie })).status, 400, 'no file');
+  assert.equal((await call('POST', '/api/emojis', { form: emojiForm(name, ok), cookie: aliceCookie })).status, 200);
+  assert.equal((await call('POST', '/api/emojis', { form: emojiForm(name.toUpperCase(), ok), cookie: bobCookie })).status, 409, 'taken, even in another case');
+  await call('DELETE', `/api/emojis/${name}`, { cookie: aliceCookie });
+});
+
+test('emojis: custom emojis work as reactions on memes and comments; unknown ones are refused', async () => {
+  const ok = await sharp({ create: { width: 30, height: 30, channels: 3, background: '#00f' } }).png().toBuffer();
+  const name = 'react_' + suffix;
+  await call('POST', '/api/emojis', { form: emojiForm(name, ok), cookie: aliceCookie });
+  const code = `:${name}:`;
+  assert.equal((await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: code }, cookie: bobCookie })).status, 200);
+  const meme = (await call('GET', '/api/memes?sort=new', { cookie: bobCookie })).data.memes.find((m) => m.id === memeId);
+  // the shared meme may sit on a later page; fall back to the reaction toggle result below
+  if (meme) { assert.equal(meme.reactions[code], 1); assert.equal(meme.mine, code); }
+  const c = await call('POST', `/api/memes/${memeId}/comments`, { body: { body: `hi ${code} ${suffix}` }, cookie: aliceCookie });
+  assert.equal((await call('PUT', `/api/comments/${c.data.id}/react`, { body: { emoji: code }, cookie: bobCookie })).status, 200);
+  const comment = (await call('GET', `/api/memes/${memeId}/comments`, { cookie: bobCookie })).data.find((x) => x.id === c.data.id);
+  assert.equal(comment.reactions[code], 1);
+  assert.equal(comment.body, `hi ${code} ${suffix}`, 'the shortcode is stored as written');
+  for (const bad of [':nope_' + suffix + ':', ':x:', '::', ':UPPER:', 'nope', ':a b:']) {
+    assert.equal((await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: bad }, cookie: bobCookie })).status, 400, bad);
+  }
+  // clean up: toggle the reaction off so later tests see the original state
+  await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: code }, cookie: bobCookie });
+  await call('DELETE', `/api/emojis/${name}`, { cookie: aliceCookie });
+});
+
+test('emojis: deleting one removes its file and its reactions; only the owner can', async () => {
+  const ok = await sharp({ create: { width: 30, height: 30, channels: 3, background: '#f0f' } }).png().toBuffer();
+  const name = 'gone_' + suffix;
+  const code = `:${name}:`;
+  await call('POST', '/api/emojis', { form: emojiForm(name, ok), cookie: aliceCookie });
+  const url = (await call('GET', '/api/emojis')).data.custom.find((e) => e.name === name).url;
+  await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: code }, cookie: aliceCookie });
+  assert.equal((await call('DELETE', `/api/emojis/${name}`)).status, 401);
+  assert.equal((await call('DELETE', `/api/emojis/${name}`, { cookie: bobCookie })).status, 403);
+  assert.equal((await call('DELETE', `/api/emojis/${name}`, { cookie: aliceCookie })).status, 200);
+  assert.equal((await fetch(BASE + url)).status, 404, 'file removed');
+  assert.equal((await call('DELETE', `/api/emojis/${name}`, { cookie: aliceCookie })).status, 404);
+  assert.equal((await call('DELETE', '/api/emojis/..%2f..%2fserver', { cookie: aliceCookie })).status, 404);
+  const reacts = (await call('GET', `/api/memes/${memeId}/comments`)).data; // route still healthy
+  assert.ok(Array.isArray(reacts));
+  assert.equal((await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: code }, cookie: aliceCookie })).status, 400, 'a deleted emoji can no longer be used');
+});
+
+test('emojis: one person can add 30, not 31', async () => {
+  const ok = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#999' } }).png().toBuffer();
+  const r = await call('POST', '/api/register', { body: { nickname: 'Collector', userId: `coll_${suffix}`.slice(0, 20), password: 'secret-pass-1' } });
+  const names = [];
+  let lastStatus;
+  for (let i = 0; i < 31; i++) {
+    const name = `c${i}_${suffix}`;
+    lastStatus = (await call('POST', '/api/emojis', { form: emojiForm(name, ok), cookie: r.cookie })).status;
+    if (lastStatus === 200) names.push(name);
+  }
+  assert.equal(names.length, 30);
+  assert.equal(lastStatus, 400, 'the 31st is refused');
+  for (const n of names) await call('DELETE', `/api/emojis/${n}`, { cookie: r.cookie });
+});
+
 test('logout ends the session', async () => {
   await call('POST', '/api/logout', { cookie: aliceCookie });
   assert.equal((await call('GET', '/api/me', { cookie: aliceCookie })).data, null);

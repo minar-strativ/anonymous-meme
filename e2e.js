@@ -49,7 +49,7 @@ async function signUp(page, nickname, userId) {
     await step('post a meme with a caption', async () => {
       await alice.setInputFiles('#upload input[type=file]', img);
       await alice.fill('#upload input[name=caption]', caption);
-      await alice.click('#upload .create-foot button');
+      await alice.click('#upload .create-foot button.primary');
       await alice.waitForSelector(`article.meme:has-text("${caption}")`);
       // The page was opened as a guest and logged in afterwards; its own change must not look like someone else's.
       await alice.waitForTimeout(1000);
@@ -63,6 +63,82 @@ async function signUp(page, nickname, userId) {
         const art = [...document.querySelectorAll('article.meme')].find((a) => a.textContent.includes(c));
         return art.querySelector('button[aria-label="React with 😂"]').getAttribute('aria-pressed') === 'true';
       }, caption);
+    });
+
+    const emojiName = `e_${suffix}`;
+    const emojiCode = `:${emojiName}:`;
+    const openPickerOn = async (page, root) => {
+      await root.locator('.more-emoji').first().click();
+      await page.waitForSelector('.emoji-picker .emo');
+    };
+
+    await step('the six default emojis show, and the ☺+ button opens a picker that Escape closes', async () => {
+      const post = alice.locator('article.meme', { hasText: caption });
+      assert.equal(await post.locator('.reacts button:not(.more-emoji)').count(), 6, 'six default reaction buttons');
+      await openPickerOn(alice, post);
+      assert.ok((await alice.locator('.emoji-picker .emo').count()) >= 6, 'picker lists the defaults');
+      await alice.keyboard.press('Escape');
+      await alice.waitForSelector('.emoji-picker', { state: 'detached' });
+    });
+
+    await step('add a custom emoji from the picker', async () => {
+      const post = alice.locator('article.meme', { hasText: caption });
+      await openPickerOn(alice, post);
+      await alice.fill('.emoji-picker .picker-form input[type=text]', emojiName);
+      await alice.setInputFiles('.emoji-picker .picker-form input[type=file]', img);
+      await alice.click('.emoji-picker .picker-form button[type=submit]');
+      await alice.waitForSelector(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`);
+      await alice.keyboard.press('Escape');
+    });
+
+    await step('react to a post with the custom emoji; it shows as an image with a count', async () => {
+      const post = alice.locator('article.meme', { hasText: caption });
+      await openPickerOn(alice, post);
+      await alice.click(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`);
+      const btn = alice.locator('article.meme', { hasText: caption }).getByRole('button', { name: `React with ${emojiCode}` });
+      await btn.waitFor();
+      assert.equal(await btn.getAttribute('aria-pressed'), 'true');
+      assert.equal(await btn.locator('img.emoji').count(), 1, 'drawn as an image');
+      assert.match(await btn.textContent(), /1/);
+      // The image and its count stay on one line, so the row of reactions keeps one height.
+      const heights = await alice.locator('article.meme', { hasText: caption }).locator('.reacts button').evaluateAll((bs) => [...new Set(bs.map((b) => Math.round(b.getBoundingClientRect().height)))]);
+      assert.equal(heights.length, 1, `reaction buttons differ in height: ${heights}`);
+    });
+
+    await step('insert the custom emoji into a comment; it shows as an image', async () => {
+      const post = alice.locator('article.meme', { hasText: caption });
+      await post.locator('button.comment-toggle', { hasText: '💬' }).click();
+      const box = post.locator('.comments');
+      await box.locator('.comment-form button[aria-label="Insert emoji"]').last().click();
+      await alice.click(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`);
+      assert.match(await box.locator('.comment-form input[type=text]').last().inputValue(), new RegExp(emojiCode));
+      await box.locator('.comment-form input[type=text]').last().press('Enter');
+      const sent = box.locator('.comment', { has: alice.locator('img.emoji') });
+      await sent.first().waitFor();
+      assert.equal((await sent.first().locator('.c-body').textContent()).trim(), '', 'the text is replaced by the image');
+      // Leave the panel closed, as the next steps expect to open it themselves.
+      await post.locator('button.comment-toggle', { hasText: '💬' }).click();
+      await box.waitFor({ state: 'hidden' });
+    });
+
+    await step('use the custom emoji in a post title', async () => {
+      await alice.setInputFiles('#upload input[type=file]', img);
+      await alice.fill('#upload input[name=caption]', `emoji post ${suffix} `);
+      await alice.click('#caption-emoji');
+      await alice.click(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`);
+      await alice.click('#upload .create-foot button.primary');
+      await alice.waitForSelector(`article.meme .caption:has-text("emoji post ${suffix}")`);
+      assert.equal(await alice.locator(`article.meme .caption:has-text("emoji post ${suffix}") img.emoji`).count(), 1);
+    });
+
+    await step('guests can browse the emojis but cannot add one', async () => {
+      const g = await (await browser.newContext()).newPage();
+      await g.goto(BASE);
+      await g.waitForSelector('article.meme');
+      await openPickerOn(g, g.locator('article.meme').first());
+      assert.ok((await g.locator('.emoji-picker .emo').count()) >= 7, 'defaults plus the custom one');
+      assert.equal(await g.locator('.emoji-picker form').count(), 0);
+      assert.match(await g.textContent('.emoji-picker'), /Log in to add your own emoji/);
     });
 
     await step('attach an image to a comment and send it', async () => {
@@ -133,6 +209,27 @@ async function signUp(page, nickname, userId) {
       const shown = await bob.locator('article.meme').evaluateAll((els) => els.map((e) => e.querySelector('button.author').textContent));
       assert.ok(shown.length > 0 && shown.every((n) => n === aliceWho), `only ${aliceWho} shown, got ${shown.join(', ')}`);
       await bob.getByRole('button', { name: 'Clear' }).click();
+    });
+
+    await step('other people see the emoji but cannot delete it; the owner can, and it disappears everywhere', async () => {
+      await bob.goto(BASE);
+      await bob.waitForSelector('article.meme');
+      await openPickerOn(bob, bob.locator('article.meme').first());
+      await bob.waitForSelector(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`);
+      assert.equal(await bob.locator('.emoji-picker .emo-del').count(), 0, 'no delete button for someone else');
+      await bob.keyboard.press('Escape');
+
+      await openPickerOn(alice, alice.locator('article.meme', { hasText: caption }));
+      alice.once('dialog', (d) => d.accept());
+      await alice.click(`.emoji-picker .emo-del[aria-label="Delete ${emojiCode}"]`);
+      await alice.waitForSelector(`.emoji-picker button.emo[aria-label^=":${emojiName}:"]`, { state: 'detached' });
+      await alice.keyboard.press('Escape');
+      await alice.waitForFunction((c) => !document.querySelector(`button[aria-label="React with ${c}"]`), emojiCode);
+      // The comment and the title keep the text, but it is plain text now.
+      await alice.waitForFunction(() => document.querySelectorAll('img.emoji').length === 0);
+      alice.once('dialog', (d) => d.accept());
+      await alice.locator('article.meme', { hasText: `emoji post ${suffix}` }).getByRole('button', { name: 'Delete this post' }).click();
+      await alice.waitForFunction((s) => ![...document.querySelectorAll('article.meme')].some((a) => a.textContent.includes(s)), `emoji post ${suffix}`);
     });
 
     await step('a mention reaches the other person\'s bell', async () => {
