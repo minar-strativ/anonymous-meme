@@ -1,14 +1,18 @@
 // End-to-end checks against a running server: `npm start` in one terminal, `npm test` in another.
 // Creates its own uniquely named users and memes, so it can be re-run safely.
 // Needs the rate limit above ~40 per 15 min: run the server with AUTH_RATE_LIMIT=1000 for repeated runs.
-// The session-expiry test edits forum.db directly, so it runs only when that file is next to server.js.
+// The session-expiry test edits the database directly. It uses TEST_DB_FILE if set, otherwise forum.db next to this file,
+// so set TEST_DB_FILE to the database the tested server is using.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const sharp = require('sharp');
 
+const execFileAsync = promisify(execFile);
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
-const DB_FILE = path.join(__dirname, 'forum.db');
+const DB_FILE = process.env.TEST_DB_FILE || path.join(__dirname, 'forum.db');
 const suffix = Math.random().toString(36).slice(2, 8);
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
@@ -384,12 +388,14 @@ test('delete comment: removes its replies and their images; other users are refu
   assert.equal((await fetch(BASE + repImage)).status, 404, 'reply image removed from disk');
 });
 
-// Runs only when TEST_ADMIN_ID and TEST_ADMIN_PASSWORD are set, and the server was started with ADMIN_USER_IDS including TEST_ADMIN_ID.
+// Runs only when TEST_ADMIN_ID and TEST_ADMIN_PASSWORD are set. Creates or promotes that account with create-admin.js
+// in this project folder, so it needs the database that this folder's server uses.
 if (process.env.TEST_ADMIN_ID && process.env.TEST_ADMIN_PASSWORD) {
   test('admin: can delete another user\'s post', async () => {
     const adminId = process.env.TEST_ADMIN_ID;
     const adminPass = process.env.TEST_ADMIN_PASSWORD;
-    await call('POST', '/api/register', { body: { nickname: 'Moderator', userId: adminId, password: adminPass } });
+    await execFileAsync(process.execPath, [path.join(__dirname, 'create-admin.js'), adminId, adminPass, 'Moderator'],
+      { env: { ...process.env, DB_FILE } });
     const login = await call('POST', '/api/login', { body: { userId: adminId, password: adminPass } });
     assert.equal(login.status, 200);
     const up = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'admin.png', 'bobs post'), cookie: bobCookie });

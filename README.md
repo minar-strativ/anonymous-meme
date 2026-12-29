@@ -62,13 +62,13 @@ $env:PORT=8080; npm start    # Windows (PowerShell)
 
 ### Admins
 
-Admins can delete any post or comment. List their user IDs when you start the server:
+Admins can delete any post or comment. Admin rights can't be granted through the website or the API. An admin is created on the server with a command:
 
 ```bash
-ADMIN_USER_IDS=moderator1,moderator2 npm start    # macOS / Linux
+node create-admin.js moderator1 'a-strong-password' "Moderator"
 ```
 
-The account must already exist: register it first, then restart with the variable set.
+If the user ID already exists, the command makes that account an admin instead. Run it on the machine that hosts the forum, and start the server at least once first so the database exists.
 
 ### Resetting all data
 
@@ -97,7 +97,9 @@ Expected output ends with `32/32 passed`. The tests create their own uniquely na
 Things to know:
 
 - **Rate limit:** the suite makes about 30 login and registration requests per run, and the default limit is 50 per 15 minutes per IP. Repeated runs will hit it, so start the server with a higher limit: `AUTH_RATE_LIMIT=1000 npm start`.
-- **Session expiry test:** it edits `forum.db` directly, so it runs only when that file sits next to `server.js`. Against a remote server it is skipped.
+- **Session expiry test:** it edits the database directly. It uses `TEST_DB_FILE` if set, otherwise `forum.db` next to `server.js`. Against a remote server it is skipped.
+- **Admin test:** it runs only when `TEST_ADMIN_ID` and `TEST_ADMIN_PASSWORD` are set. It creates that admin with `create-admin.js` against the same database as `TEST_DB_FILE` (or the default), so point it at the database the tested server uses.
+- **Database location:** set `DB_FILE` to move the database for the server and `create-admin.js` together.
 - **Remote server:** set `BASE_URL`, for example `BASE_URL=http://localhost:8080 npm test`.
 
 ## Development process
@@ -214,3 +216,4 @@ This is built for an internal trial. Before exposing it outside the office, add:
 - Registration reveals whether a user ID is taken (the response says so). Rate limiting slows bulk probing but doesn't prevent it
 - An attacker can lock a known user ID by failing 5 times. The account owner waits 15 minutes
 - Video uploads aren't supported yet (images only)
+- Deleted IDs can be reused. SQLite reuses the highest ID after a delete. Permissions and the same-meme reply check still apply to each row, so a stale link can't cross posts, but a very old link could point at a new item

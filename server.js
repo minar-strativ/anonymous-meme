@@ -21,7 +21,7 @@ const LOCK_AFTER = 5;
 const DUMMY_HASH = `${'0'.repeat(32)}:${'0'.repeat(128)}`;
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-const db = new DatabaseSync(path.join(__dirname, 'forum.db'));
+const db = new DatabaseSync(process.env.DB_FILE || path.join(__dirname, 'forum.db'));
 db.exec(`
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS users (
@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS users (
   tag TEXT NOT NULL DEFAULT '',
   user_id TEXT NOT NULL UNIQUE,
   pw_hash TEXT NOT NULL,
-  created INTEGER NOT NULL
+  created INTEGER NOT NULL,
+  is_admin INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
@@ -84,6 +85,14 @@ if (!columns('comments').includes('parent_id')) {
 if (!columns('comments').includes('image')) {
   db.exec(`ALTER TABLE comments ADD COLUMN image TEXT`);
 }
+if (!columns('users').includes('is_admin')) {
+  db.exec(`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`);
+}
+// Indexes go after the migrations: parent_id may only exist once they have run.
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_comments_meme ON comments(meme_id);
+CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id);
+`);
 // Nicknames saved before '#' was stripped would make "nickname#tag" ambiguous. Idempotent, so safe on every start.
 db.exec(`UPDATE users SET nickname = replace(nickname, '#', '') WHERE instr(nickname, '#') > 0`);
 
@@ -155,7 +164,7 @@ app.use((req, res, next) => {
   req.user = null;
   if (req.sid) {
     req.user = db.prepare(`
-      SELECT u.id, u.user_id, u.nickname, u.tag FROM sessions s JOIN users u ON u.id = s.uid
+      SELECT u.id, u.user_id, u.nickname, u.tag, u.is_admin FROM sessions s JOIN users u ON u.id = s.uid
       WHERE s.token = ? AND s.expires > ?`).get(req.sid, now()) ?? null;
   }
   next();
@@ -163,9 +172,8 @@ app.use((req, res, next) => {
 
 const requireUser = (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Log in first' }));
 
-// Admins are listed by user ID in ADMIN_USER_IDS (comma-separated), e.g. ADMIN_USER_IDS=moderator1 npm start
-const ADMINS = new Set((process.env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
-const canDelete = (user, authorUid) => Boolean(user && (user.id === authorUid || ADMINS.has(user.user_id)));
+// Admins are created or promoted with create-admin.js on the server. The API can't grant admin, so nobody can register their way in.
+const canDelete = (user, authorUid) => Boolean(user && (user.id === authorUid || user.is_admin === 1));
 // Files come from our own random names in the database, never from request input.
 const removeUploads = (files) => Promise.all(files.filter(Boolean).map((f) =>
   fs.promises.unlink(path.join(UPLOAD_DIR, f)).catch(() => {})));
@@ -269,13 +277,20 @@ app.get('/api/memes', (req, res) => {
     FROM memes m JOIN users u ON u.id = m.uid
     ORDER BY ${order} LIMIT ? OFFSET ?`).all(PAGE_SIZE, (page - 1) * PAGE_SIZE);
 
+  // Only the posts on this page: counting every reaction in the table made each feed request slower as the board grew.
+  const ids = memes.map((m) => m.id);
   const counts = {};
-  for (const r of db.prepare('SELECT meme_id, emoji, COUNT(*) AS n FROM reactions GROUP BY meme_id, emoji').all()) {
-    (counts[r.meme_id] ??= {})[r.emoji] = r.n;
-  }
   const mine = {};
-  if (req.user) {
-    for (const r of db.prepare('SELECT meme_id, emoji FROM reactions WHERE uid = ?').all(req.user.id)) mine[r.meme_id] = r.emoji;
+  if (ids.length) {
+    const marks = ids.map(() => '?').join(',');
+    for (const r of db.prepare(`SELECT meme_id, emoji, COUNT(*) AS n FROM reactions WHERE meme_id IN (${marks}) GROUP BY meme_id, emoji`).all(...ids)) {
+      (counts[r.meme_id] ??= {})[r.emoji] = r.n;
+    }
+    if (req.user) {
+      for (const r of db.prepare(`SELECT meme_id, emoji FROM reactions WHERE uid = ? AND meme_id IN (${marks})`).all(req.user.id, ...ids)) {
+        mine[r.meme_id] = r.emoji;
+      }
+    }
   }
   res.json({
     memes: memes.map(({ uid, ...m }) => ({
@@ -357,19 +372,30 @@ app.post('/api/memes/:id/comments', requireUser, commentUpload.single('image'), 
   const body = String(req.body?.body ?? '').trim().slice(0, 500);
   const rawParent = req.body?.parentId;
   const parentId = rawParent == null || rawParent === '' ? null : Number(rawParent);
-  if (parentId !== null) {
+  // Why this comment can't be saved right now, or null. Checked before the image is saved, and again just before the insert.
+  const problem = () => {
+    if (!db.prepare('SELECT 1 FROM memes WHERE id = ?').get(id)) return { status: 404, error: 'Meme not found' };
+    if (parentId === null) return null;
     const parent = Number.isInteger(parentId)
       ? db.prepare('SELECT parent_id FROM comments WHERE id = ? AND meme_id = ?').get(parentId, id)
       : null;
-    if (!parent) return res.status(400).json({ error: 'Reply target not found' });
-    if (parent.parent_id !== null) return res.status(400).json({ error: 'Replies go one level deep' });
-  }
+    if (!parent) return { status: 400, error: 'Reply target not found' };
+    if (parent.parent_id !== null) return { status: 400, error: 'Replies go one level deep' };
+    return null;
+  };
+  const early = problem();
+  if (early) return res.status(early.status).json({ error: early.error });
   if (!body && !req.file) return res.status(400).json({ error: 'Write something or attach an image' });
-  // Saved only after the checks above, so a rejected comment leaves no file behind.
   let image = null;
   if (req.file) {
     image = await saveImage(req.file.buffer);
     if (!image) return res.status(400).json({ error: 'That file is not a valid image' });
+  }
+  // The meme or parent may have been deleted while the image was saving. This check and the insert below run without an await between them.
+  const late = problem();
+  if (late) {
+    await removeUploads([image]);
+    return res.status(late.status).json({ error: late.error });
   }
   const r = db.prepare('INSERT INTO comments (meme_id, uid, body, created, parent_id, image) VALUES (?, ?, ?, ?, ?, ?)')
     .run(id, req.user.id, body, now(), parentId, image);
