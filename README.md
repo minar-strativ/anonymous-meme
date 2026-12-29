@@ -84,7 +84,7 @@ The next `npm start` creates an empty board.
 
 ## Running the tests
 
-Browser test (16 checks): sign-up, posting, reactions, comment images, replies, deleting your own comments and posts, delete buttons hidden on other people's content, search, author view, the bell, the live banner, dark mode, wrong password, guest view and logout. It needs the server running and Chromium once: `npx playwright install chromium`:
+Browser test (18 checks): sign-up, posting, reactions, comment images, sending a comment with Enter, replies, deleting your own comments and posts, delete buttons hidden on other people's content, search, author view, the bell, the live banner (and no false banner for your own changes), dark mode, wrong password, guest view, logout, and a phone-sized screen. It needs the server running and Chromium once: `npx playwright install chromium`:
 
 ```bash
 npm run test:e2e
@@ -106,7 +106,7 @@ npm start
 npm test
 ```
 
-Expected output ends with `32/32 passed`. The tests create their own uniquely named users, memes and comments, so you can run them more than once.
+Expected output ends with `44/44 passed` (with the admin test enabled; one fewer, plus a skipped line, without it). The tests create their own uniquely named users, memes and comments, so you can run them more than once.
 
 Things to know:
 

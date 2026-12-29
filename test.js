@@ -490,6 +490,22 @@ test('malformed JSON body gets 400, not 500', async () => {
   assert.equal(res.status, 400);
 });
 
+test('oversized JSON body gets 413, not 500', async () => {
+  const res = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId: 'x', password: 'y'.repeat(20000) }) });
+  assert.equal(res.status, 413);
+});
+
+test('a nickname that is not text is refused, not stored as "[object Object]"', async () => {
+  const r = await call('POST', '/api/register', { body: { nickname: { a: 1 }, userId: `objn_${suffix}`.slice(0, 20), password: 'secret-pass-1' } });
+  assert.equal(r.status, 400);
+});
+
+test('responses say nosniff, so browsers never guess a content type', async () => {
+  const res = await fetch(BASE + '/api/config');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+});
+
 if (fs.existsSync(DB_FILE)) {
   test('expired session is rejected', async () => {
     const { DatabaseSync } = require('node:sqlite');

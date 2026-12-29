@@ -51,6 +51,9 @@ async function signUp(page, nickname, userId) {
       await alice.fill('#upload input[name=caption]', caption);
       await alice.click('#upload .create-foot button');
       await alice.waitForSelector(`article.meme:has-text("${caption}")`);
+      // The page was opened as a guest and logged in afterwards; its own change must not look like someone else's.
+      await alice.waitForTimeout(1000);
+      assert.equal(await alice.evaluate(() => document.querySelector('#new-banner').hidden), true, 'own post raised the banner');
     });
 
     await step('react with an emoji; the button shows as pressed', async () => {
@@ -76,6 +79,14 @@ async function signUp(page, nickname, userId) {
         const img = [...document.querySelectorAll('.comment img.c-img')].find((i) => i.closest('.comment').textContent.includes('picture comment'));
         return img && img.naturalWidth > 0;
       });
+    });
+
+    await step('pressing Enter in the comment box sends the comment', async () => {
+      const box = alice.locator('article.meme', { hasText: caption }).locator('.comments');
+      const field = box.locator('.comment-form input[type=text]').last();
+      await field.fill('sent with enter');
+      await field.press('Enter');
+      await box.locator('.comment', { hasText: 'sent with enter' }).waitFor();
     });
 
     await step('delete your own comment (confirm dialog accepted)', async () => {
@@ -117,7 +128,7 @@ async function signUp(page, nickname, userId) {
 
     await step('click an author to see only their posts', async () => {
       const post = bob.locator('article.meme', { hasText: caption });
-      await post.locator('button.author', { hasText: aliceWho }).click();
+      await post.locator('.meme-head button.author', { hasText: aliceWho }).click();
       await bob.waitForFunction((who) => document.querySelector('#filter').textContent.includes(`Posts by ${who}`), aliceWho);
       const shown = await bob.locator('article.meme').evaluateAll((els) => els.map((e) => e.querySelector('button.author').textContent));
       assert.ok(shown.length > 0 && shown.every((n) => n === aliceWho), `only ${aliceWho} shown, got ${shown.join(', ')}`);
@@ -198,6 +209,24 @@ async function signUp(page, nickname, userId) {
       alice.once('dialog', (d) => d.accept());
       await post.getByRole('button', { name: 'Delete this post' }).click();
       await alice.waitForFunction((c) => ![...document.querySelectorAll('article.meme')].some((a) => a.textContent.includes(c)), caption);
+    });
+
+    await step('phone screen: no sideways scrolling, and the bell panel stays on screen', async () => {
+      const phone = await (await browser.newContext({ viewport: { width: 375, height: 800 } })).newPage();
+      await phone.goto(BASE);
+      await phone.click('#login-btn');
+      await phone.fill('#auth-form input[name=userId]', aliceId);
+      await phone.fill('#auth-form input[name=password]', 'smoketest-pass');
+      await phone.click('#auth-form button.primary');
+      await phone.waitForFunction(() => !document.querySelector('#logout-btn').hidden);
+      await phone.click('#bell-btn');
+      await phone.waitForTimeout(300);
+      const m = await phone.evaluate(() => {
+        const r = document.querySelector('#bell-panel').getBoundingClientRect();
+        return { left: r.left, right: r.right, width: window.innerWidth, doc: document.documentElement.scrollWidth };
+      });
+      assert.ok(m.left >= 0 && m.right <= m.width, `bell panel off screen: ${JSON.stringify(m)}`);
+      assert.ok(m.doc <= m.width, `page scrolls sideways: ${JSON.stringify(m)}`);
     });
 
     await browser.close();
