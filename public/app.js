@@ -135,7 +135,8 @@ async function postComment(text, parentId, ctx, file = null) {
   if (file) form.append('image', file);
   try {
     await api('POST', `/api/memes/${ctx.memeId}/comments`, form);
-    await ctx.reload();
+    // A new top-level comment is the newest, so show the last page; a reply stays on the page it belongs to.
+    await ctx.reload(parentId === null ? Number.MAX_SAFE_INTEGER : undefined);
   } catch (err) {
     showError(err.message);
   }
@@ -201,13 +202,22 @@ function commentNode(c, replies, ctx) {
   );
 }
 
-async function loadComments(memeId, box, toggle) {
-  const list = await api('GET', `/api/memes/${memeId}/comments`);
-  toggle.textContent = `💬 ${list.length} comments`;
-  const ctx = { memeId, reload: () => loadComments(memeId, box, toggle) };
-  const roots = list.filter((c) => c.parent_id === null);
+// 20 top-level comments per page; the server clamps an out-of-range page to the last one.
+async function loadComments(memeId, box, toggle, page = 1) {
+  const data = await api('GET', `/api/memes/${memeId}/comments?page=${page}`);
+  toggle.textContent = `💬 ${data.count} comments`;
+  const ctx = { memeId, reload: (next = data.page) => loadComments(memeId, box, toggle, next) };
+  const roots = data.comments.filter((c) => c.parent_id === null);
+  const pager = data.pages > 1 ? el('div', { className: 'comment-pager' },
+    el('button', { className: 'comment-toggle', textContent: '‹ Prev', disabled: data.page <= 1,
+      onclick: () => loadComments(memeId, box, toggle, data.page - 1) }),
+    el('span', { textContent: `Page ${data.page} of ${data.pages}` }),
+    el('button', { className: 'comment-toggle', textContent: 'Next ›', disabled: data.page >= data.pages,
+      onclick: () => loadComments(memeId, box, toggle, data.page + 1) }),
+  ) : '';
   box.replaceChildren(
-    ...roots.map((c) => commentNode(c, list.filter((r) => r.parent_id === c.id), ctx)),
+    ...roots.map((c) => commentNode(c, data.comments.filter((r) => r.parent_id === c.id), ctx)),
+    pager,
     composer(me ? 'Write a comment…' : 'Log in to comment', (text, file) => postComment(text, null, ctx, file)),
   );
 }

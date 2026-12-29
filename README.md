@@ -169,7 +169,9 @@ anonymous-meme/
 | GET | `/api/memes?sort=new\|top&page=N` | no | Feed, 10 per page. Returns `{ memes, page, pages, total }`. Out-of-range pages are clamped |
 | POST | `/api/memes` | yes | Multipart form: `image` (file), `caption` (optional) |
 | PUT | `/api/memes/:id/react` | yes | `{ emoji }`, toggles or switches the reaction |
-| GET | `/api/memes/:id/comments` | no | Comments on a meme, flat, each with `id`, `parent_id`, `image`, `reactions` and `mine` |
+| GET | `/api/memes/:id/comments` | no | Comments on a meme, flat, each with `id`, `parent_id`, `image`, `reactions` and `mine`. With `?page=N`, returns `{ comments, page, pages, total, count }`: 20 top-level comments per page with their replies (`total` counts top-level comments, `count` counts everything) |
+| GET | `/api/notifications/seen` | yes | `{ seen }`: when you last opened your notifications (ms since epoch) |
+| PUT | `/api/notifications/seen` | yes | Marks notifications seen now and returns `{ seen }` |
 | POST | `/api/memes/:id/comments` | yes | Multipart or JSON: `body`, `parentId` (optional), `image` (optional file) |
 | PUT | `/api/comments/:id/react` | yes | `{ emoji }`, toggles or switches the reaction on a comment |
 | DELETE | `/api/memes/:id` | author or admin | Deletes the post, its comments and their files |

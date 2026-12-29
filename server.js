@@ -12,6 +12,7 @@ const PORT = process.env.PORT || 3000;
 const UPLOAD_DIR = path.join(__dirname, 'uploads');
 const EMOJIS = ['😂', '👍', '❤️', '🔥', '💀', '😢'];
 const PAGE_SIZE = 10;
+const COMMENT_PAGE = 20;
 const IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 const SHARP_EXT = { jpeg: '.jpg', png: '.png', gif: '.gif', webp: '.webp' };
 const SESSION_MS = 30 * 864e5;
@@ -359,13 +360,22 @@ app.get('/api/memes/:id/comments', (req, res) => {
       mine[r.comment_id] = r.emoji;
     }
   }
-  res.json(rows.map(({ uid, ...c }) => ({
+  const items = rows.map(({ uid, ...c }) => ({
     ...c,
     can_delete: canDelete(req.user, uid),
     image: c.image ? `/uploads/${c.image}` : null,
     reactions: counts[c.id] || {},
     mine: mine[c.id] || null,
-  })));
+  }));
+  // No ?page: the full list, as before. With ?page: 20 top-level comments per page, each with its replies.
+  if (req.query.page === undefined) return res.json(items);
+  // shortcut: loads every comment of the meme, then slices the page in memory; move the slice into SQL once a meme passes ~1000 comments
+  const roots = items.filter((c) => c.parent_id === null);
+  const pages = Math.max(1, Math.ceil(roots.length / COMMENT_PAGE));
+  const page = Math.min(Math.max(1, Number.parseInt(req.query.page, 10) || 1), pages);
+  const shown = new Set(roots.slice((page - 1) * COMMENT_PAGE, page * COMMENT_PAGE).map((c) => c.id));
+  const comments = items.filter((c) => shown.has(c.id) || shown.has(c.parent_id));
+  res.json({ comments, page, pages, total: roots.length, count: items.length });
 });
 
 // Replies go one level deep: a reply's parent must be a top-level comment on the same meme.

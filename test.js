@@ -335,6 +335,22 @@ test('notifications: replies and @mentions reach the author; own comments do not
   assert.equal((await call('GET', '/api/notifications')).status, 401);
 });
 
+test('comments: paged view shows 20 top-level comments per page, newest on the last page', async () => {
+  const m = await call('POST', '/api/memes', { form: imageForm(PNG, 'image/png', 'pager.png', 'pager ' + suffix), cookie: aliceCookie });
+  const ids = [];
+  for (let i = 0; i < 21; i++) {
+    ids.push((await call('POST', `/api/memes/${m.data.id}/comments`, { body: { body: `c${i} ${suffix}` }, cookie: bobCookie })).data.id);
+  }
+  const p1 = (await call('GET', `/api/memes/${m.data.id}/comments?page=1`)).data;
+  assert.equal(p1.pages, 2);
+  assert.equal(p1.comments.filter((c) => c.parent_id === null).length, 20);
+  assert.equal(p1.count, 21);
+  const p2 = (await call('GET', `/api/memes/${m.data.id}/comments?page=2`)).data;
+  assert.deepEqual(p2.comments.map((c) => c.id), [ids[20]]);
+  assert.equal((await call('GET', `/api/memes/${m.data.id}/comments?page=99`)).data.page, 2, 'out-of-range page clamps');
+  assert.equal((await call('GET', `/api/memes/${m.data.id}/comments`)).data.length, 21, 'no page parameter returns everything');
+});
+
 test('notification read state is saved on the server, per account', async () => {
   const before = (await call('GET', '/api/notifications/seen', { cookie: aliceCookie })).data.seen;
   const saved = await call('PUT', '/api/notifications/seen', { cookie: aliceCookie });
