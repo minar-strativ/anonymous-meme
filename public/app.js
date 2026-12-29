@@ -158,6 +158,8 @@ function composer(placeholder, onSend, disabled = !me) {
     attach.textContent = f ? 'Change image' : 'Add image';
   };
   const send = el('button', { className: 'btn primary', textContent: 'Send', disabled, onclick: () => onSend(input.value, file.files[0] ?? null) });
+  // Enter sends too, except while an input method (IME) is still composing a character.
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send.click(); } });
   return el('div', { className: 'comment-form' }, input, attach, picked, clear, file, send);
 }
 
@@ -405,6 +407,7 @@ $('#auth-form').onsubmit = async (e) => {
     e.target.reset();
     $('#auth').close();
     render();
+    listenForChanges();
     await loadFeed();
   } catch (err) {
     $('#auth-err').textContent = err.message;
@@ -415,6 +418,7 @@ $('#logout-btn').onclick = async () => {
   await api('POST', '/api/logout');
   me = null;
   render();
+  listenForChanges();
   await loadFeed();
 };
 
@@ -474,9 +478,12 @@ $('#next').onclick = () => { loadFeed(state.page + 1); window.scrollTo({ top: 0 
 // ---- live updates ----
 // Other people's changes show a banner instead of reloading, so nothing you're typing is lost.
 // Your own changes already refresh the page, so the server marks them "self" and they don't trigger the banner.
+// The server decides "self" or "other" from who opened the stream, so it is reopened after login and logout.
+let events = null;
 function listenForChanges() {
   const banner = $('#new-banner');
-  const events = new EventSource('/api/events');
+  if (events) events.close();
+  events = new EventSource('/api/events');
   events.addEventListener('changed', (e) => {
     if (e.data !== 'other') return;
     banner.hidden = false;
