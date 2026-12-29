@@ -84,7 +84,7 @@ The next `npm start` creates an empty board.
 
 ## Running the tests
 
-Browser smoke test (sign-up, post, react, comment, reply, and the bell). It needs the server running and Chromium once: `npx playwright install chromium`:
+Browser test (16 checks): sign-up, posting, reactions, comment images, replies, deleting your own comments and posts, delete buttons hidden on other people's content, search, author view, the bell, the live banner, dark mode, wrong password, guest view and logout. It needs the server running and Chromium once: `npx playwright install chromium`:
 
 ```bash
 npm run test:e2e

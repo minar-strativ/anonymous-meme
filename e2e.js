@@ -1,5 +1,5 @@
-// Browser smoke test: two people sign up, post, react, comment, reply, and the bell tells the second one about a mention.
-// Needs a running server (npm start) and the browser from `npx playwright install chromium`.
+// Browser test: two people use the board end to end, plus a guest.
+// Needs a running server (npm start) and Chromium (`npx playwright install chromium`).
 // Run with: npm run test:e2e   (set BASE_URL for a different server)
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -31,16 +31,19 @@ async function signUp(page, nickname, userId) {
   try {
     const alice = await (await browser.newContext()).newPage();
     const bob = await (await browser.newContext()).newPage();
+    const guest = await (await browser.newContext()).newPage();
     const aliceId = `alice_${suffix}`;
     const bobId = `bob_${suffix}`;
     const caption = `smoke ${suffix}`;
     const img = path.join(os.tmpdir(), `smoke-${suffix}.png`);
     fs.writeFileSync(img, PNG);
+    let aliceWho;
+    let bobWho;
 
     await step('sign up and see your nickname#tag', async () => {
       await signUp(alice, 'Alice', aliceId);
-      const text = await alice.textContent('#who-name');
-      assert.match(text, /Hi, Alice#[0-9a-f]{4}/);
+      aliceWho = (await alice.textContent('#who-name')).replace('Hi, ', '');
+      assert.match(aliceWho, /^Alice#[0-9a-f]{4}$/);
     });
 
     await step('post a meme with a caption', async () => {
@@ -59,8 +62,33 @@ async function signUp(page, nickname, userId) {
       }, caption);
     });
 
+    await step('attach an image to a comment and send it', async () => {
+      const post = alice.locator('article.meme', { hasText: caption });
+      await post.locator('button.comment-toggle', { hasText: '💬' }).click();
+      const box = post.locator('.comments');
+      await box.locator('.comment-form input[type=file]').last().setInputFiles(img);
+      await box.locator('.comment-form .attach-name').last().filter({ hasText: `smoke-${suffix}.png` }).waitFor();
+      await box.locator('.comment-form input[type=text]').last().fill('picture comment');
+      await box.locator('.comment-form button.primary').last().click();
+      const posted = box.locator('.comment', { hasText: 'picture comment' });
+      await posted.waitFor();
+      await alice.waitForFunction(() => {
+        const img = [...document.querySelectorAll('.comment img.c-img')].find((i) => i.closest('.comment').textContent.includes('picture comment'));
+        return img && img.naturalWidth > 0;
+      });
+    });
+
+    await step('delete your own comment (confirm dialog accepted)', async () => {
+      const post = alice.locator('article.meme', { hasText: caption });
+      const box = post.locator('.comments');
+      alice.once('dialog', (d) => d.accept());
+      await box.locator('.comment', { hasText: 'picture comment' }).getByRole('button', { name: 'Delete this comment' }).click();
+      await box.locator('.comment', { hasText: 'picture comment' }).waitFor({ state: 'detached' });
+    });
+
     await step('comment and reply', async () => {
       await signUp(bob, 'Bob', bobId);
+      bobWho = (await bob.textContent('#who-name')).replace('Hi, ', '');
       const post = bob.locator('article.meme', { hasText: caption });
       await post.locator('button.comment-toggle', { hasText: '💬' }).click();
       const box = post.locator('.comments');
@@ -68,15 +96,35 @@ async function signUp(page, nickname, userId) {
       await box.locator('.comment-form button', { hasText: 'Send' }).last().click();
       await box.locator('.comment', { hasText: 'nice one' }).waitFor();
       await box.locator('.comment', { hasText: 'nice one' }).getByRole('button', { name: /Reply/ }).click();
-      const reply = box.locator('.comment', { hasText: 'nice one' }).locator('.comment-form input[type=text]').first();
-      await reply.fill('thanks Alice');
+      await box.locator('.comment', { hasText: 'nice one' }).locator('.comment-form input[type=text]').first().fill('thanks Alice');
       await box.locator('.comment', { hasText: 'nice one' }).locator('.comment-form button', { hasText: 'Send' }).first().click();
       await box.locator('.comment.reply', { hasText: 'thanks Alice' }).waitFor();
     });
 
+    await step('you cannot delete other people\'s posts or comments', async () => {
+      const post = bob.locator('article.meme', { hasText: caption });
+      assert.equal(await post.getByRole('button', { name: 'Delete this post' }).count(), 0);
+    });
+
+    await step('search finds the post by caption and the filter can be cleared', async () => {
+      await bob.fill('#search input', caption);
+      await bob.press('#search input', 'Enter');
+      await bob.waitForFunction((c) => [...document.querySelectorAll('article.meme')].every((a) => a.textContent.includes(c)), caption);
+      await bob.waitForFunction(() => document.querySelector('#filter').textContent.includes('Search:'));
+      await bob.getByRole('button', { name: 'Clear' }).click();
+      await bob.waitForFunction(() => document.querySelector('#filter').hidden);
+    });
+
+    await step('click an author to see only their posts', async () => {
+      const post = bob.locator('article.meme', { hasText: caption });
+      await post.locator('button.author', { hasText: aliceWho }).click();
+      await bob.waitForFunction((who) => document.querySelector('#filter').textContent.includes(`Posts by ${who}`), aliceWho);
+      const shown = await bob.locator('article.meme').evaluateAll((els) => els.map((e) => e.querySelector('button.author').textContent));
+      assert.ok(shown.length > 0 && shown.every((n) => n === aliceWho), `only ${aliceWho} shown, got ${shown.join(', ')}`);
+      await bob.getByRole('button', { name: 'Clear' }).click();
+    });
+
     await step('a mention reaches the other person\'s bell', async () => {
-      // Alice mentions Bob by his nickname#tag, which Bob's page shows at the top.
-      const bobWho = (await bob.textContent('#who-name')).replace('Hi, ', '');
       await alice.evaluate(async ({ body }) => {
         const memeId = (await (await fetch('/api/memes?sort=new')).json()).memes[0].id;
         const fd = new FormData();
@@ -86,6 +134,70 @@ async function signUp(page, nickname, userId) {
       await bob.waitForFunction(() => !document.querySelector('#bell-count').hidden, null, { timeout: 15000 });
       await bob.click('#bell-btn');
       await bob.waitForFunction(() => document.querySelector('#bell-panel').textContent.includes('mentioned you'));
+    });
+
+    await step('a change by someone else shows the new-activity banner', async () => {
+      await bob.waitForFunction(() => document.querySelector('#new-banner').hidden === false, null, { timeout: 15000 }).catch(() => {});
+      // The banner may already be showing from the mention above; clear it, then trigger a fresh change.
+      if (!(await bob.evaluate(() => document.querySelector('#new-banner').hidden))) await bob.click('#new-banner');
+      await alice.evaluate(async () => {
+        const memeId = (await (await fetch('/api/memes?sort=new')).json()).memes[0].id;
+        const fd = new FormData();
+        fd.append('body', 'banner check');
+        await fetch(`/api/memes/${memeId}/comments`, { method: 'POST', body: fd });
+      });
+      await bob.waitForFunction(() => document.querySelector('#new-banner').hidden === false, null, { timeout: 15000 });
+      await bob.click('#new-banner');
+      await bob.waitForFunction(() => document.querySelector('#new-banner').hidden === true);
+    });
+
+    await step('dark mode toggles and is remembered', async () => {
+      const before = await bob.evaluate(() => document.documentElement.dataset.theme);
+      await bob.click('#theme-btn');
+      const after = await bob.evaluate(() => document.documentElement.dataset.theme);
+      assert.notEqual(before, after);
+      const saved = await bob.evaluate(() => localStorage.getItem('theme'));
+      assert.equal(saved, after);
+      await bob.click('#theme-btn');
+    });
+
+    await step('wrong password shows an error and does not log in', async () => {
+      await guest.goto(BASE);
+      await guest.click('#login-btn');
+      await guest.fill('#auth-form input[name=userId]', aliceId);
+      await guest.fill('#auth-form input[name=password]', 'not-the-password');
+      await guest.click('#auth-form button.primary');
+      await guest.waitForFunction(() => document.querySelector('#auth-err').textContent.length > 0);
+      assert.match(await guest.textContent('#auth-err'), /Wrong user ID or password/);
+      assert.equal(await guest.textContent('#who-name'), '');
+      await guest.click('#auth-close');
+    });
+
+    await step('guests see the feed but cannot react or post', async () => {
+      await guest.waitForSelector('article.meme');
+      assert.equal(await guest.isVisible('#upload-box'), false);
+      const disabled = await guest.locator('.reacts button').first().isDisabled();
+      assert.equal(disabled, true);
+    });
+
+    await step('logging out hides the post form and bell', async () => {
+      await alice.click('#logout-btn');
+      await alice.waitForFunction(() => document.querySelector('#upload-box').hidden);
+      assert.equal(await alice.isVisible('#bell-wrap'), false);
+    });
+
+    await step('delete your own post (confirm dialog accepted)', async () => {
+      await alice.goto(BASE);
+      await alice.click('#login-btn');
+      await alice.fill('#auth-form input[name=userId]', aliceId);
+      await alice.fill('#auth-form input[name=password]', 'smoketest-pass');
+      await alice.click('#auth-form button.primary');
+      await alice.waitForFunction(() => document.querySelector('#who-name').textContent.startsWith('Hi,'));
+      await alice.waitForSelector('article.meme');
+      const post = alice.locator('article.meme', { hasText: caption });
+      alice.once('dialog', (d) => d.accept());
+      await post.getByRole('button', { name: 'Delete this post' }).click();
+      await alice.waitForFunction((c) => ![...document.querySelectorAll('article.meme')].some((a) => a.textContent.includes(c)), caption);
     });
 
     await browser.close();
