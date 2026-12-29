@@ -201,7 +201,7 @@ Rules:
 - **Upload rejected with "not a valid image":** the file's content isn't an image, even if its extension or type says it is.
 - **Notification bell is empty:** it only lists replies to your comments and `@mentions` of your exact `nickname#tag`. The badge counts items newer than the last time you opened the panel.
 - **Dark mode doesn't stick:** the choice is saved in the browser's local storage. Private windows and blocked storage reset it on every visit.
-- **"Too many failed attempts" on login:** wait 15 minutes. The lock is held in memory, so restarting the server also clears it.
+- **"Too many failed attempts" on login:** wait 15 minutes. The lock is stored in the database, so restarting the server doesn't clear it.
 - **"Too many attempts, try again in 15 minutes":** the per-IP rate limit was hit. Wait, or raise `AUTH_RATE_LIMIT` for local testing.
 
 ## Known limits
@@ -212,7 +212,7 @@ This is built for an internal trial. Before exposing it outside the office, add:
 - Password reset (no email is collected, so a forgotten password means a lost account)
 - A "log out everywhere" option, which needs a password-change endpoint first
 - HTTPS. The session cookie is not marked `Secure` yet, so it only works safely over HTTPS
-- Shared state across processes: login lockout and rate limits are per process, so run one server instance
+- Rate limits are per process: login lockout is shared through the database, but the per-IP rate limit isn't, so with several server instances each one allows its own quota
 - Notifications show only the newest 30; older ones drop off the panel
 - New comments and notifications appear only after a refresh
 - Registration reveals whether a user ID is taken (the response says so). Rate limiting slows bulk probing but doesn't prevent it

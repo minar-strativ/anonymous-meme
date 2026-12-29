@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS sessions (
   uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS login_failures (
+  user_id TEXT PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS notification_seen (
   uid INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   seen INTEGER NOT NULL DEFAULT 0
@@ -124,20 +129,21 @@ function startSession(res, uid) {
   res.cookie('sid', token, { httpOnly: true, sameSite: 'lax', maxAge: SESSION_MS });
 }
 
-// shortcut: lockout state is in memory, so it resets on restart and isn't shared between processes. Upgrade to a DB table if you run more than one instance.
-const failures = new Map(); // userId -> { count, lockedUntil }
+// Lockout lives in the database, so it survives restarts and is shared by every process.
 function isLocked(userId) {
-  const f = failures.get(userId);
-  if (!f?.lockedUntil) return false;
-  if (f.lockedUntil > now()) return true;
-  failures.delete(userId);
+  const row = db.prepare('SELECT locked_until FROM login_failures WHERE user_id = ?').get(userId);
+  if (!row?.locked_until) return false;
+  if (row.locked_until > now()) return true;
+  db.prepare('DELETE FROM login_failures WHERE user_id = ?').run(userId); // lock expired: start counting again
   return false;
 }
+// One statement, so parallel attempts can't both slip under the limit.
 function recordFailure(userId) {
-  const f = failures.get(userId) ?? { count: 0, lockedUntil: 0 };
-  f.count++;
-  if (f.count >= LOCK_AFTER) f.lockedUntil = now() + LOCK_MS;
-  failures.set(userId, f);
+  db.prepare(`INSERT INTO login_failures (user_id, count, locked_until) VALUES (?, 1, 0)
+              ON CONFLICT(user_id) DO UPDATE SET
+                count = count + 1,
+                locked_until = CASE WHEN count + 1 >= ? THEN ? ELSE locked_until END`)
+    .run(userId, LOCK_AFTER, now() + LOCK_MS);
 }
 
 const authLimiter = rateLimit({
@@ -218,7 +224,7 @@ app.post('/api/login', authLimiter, async (req, res) => {
   const row = db.prepare('SELECT id, nickname, tag, pw_hash FROM users WHERE user_id = ?').get(userId);
   const ok = await checkPassword(String(req.body?.password ?? ''), row?.pw_hash ?? DUMMY_HASH);
   if (!row || !ok) return res.status(401).json({ error: 'Wrong user ID or password' });
-  failures.delete(userId);
+  db.prepare('DELETE FROM login_failures WHERE user_id = ?').run(userId);
   startSession(res, row.id);
   res.json({ nickname: row.nickname, tag: row.tag });
 });
