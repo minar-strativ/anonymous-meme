@@ -6,7 +6,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js"
+    "test": "node test.js",
+    "lint": "eslint ."
   },
   "engines": {
     "node": ">=22.13"
@@ -16,5 +17,10 @@
     "express-rate-limit": "^8.7.6",
     "multer": "^2.5.0",
     "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.1"
   }
 }

@@ -537,6 +537,8 @@ app.put('/api/notifications/seen', requireUser, (req, res) => {
   res.json({ seen: now });
 });
 
+// Express treats a middleware as an error handler only when it takes four arguments, so `next` stays even though it's unused.
+// eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
     return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'Max file size is 5 MB' : err.message });

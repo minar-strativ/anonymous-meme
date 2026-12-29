@@ -84,6 +84,12 @@ The next `npm start` creates an empty board.
 
 ## Running the tests
 
+Lint, from the project folder:
+
+```bash
+npm run lint
+```
+
 The tests call the API over HTTP, so the server must be running first.
 
 ```bash
@@ -114,9 +120,9 @@ This section is for anyone changing the code.
 2. **Run locally** with `AUTH_RATE_LIMIT=1000 npm start` so the suite can run repeatedly.
 3. **Change the code.** Keep the server and frontend in step: if an API response changes shape, update `public/app.js` and `test.js` in the same change.
 4. **Add or update tests** in `test.js` for every new rule, including the failure cases.
-5. **Run `npm test` twice.** Both runs must pass with no errors in the server log.
+5. **Run `npm run lint`, then `npm test` twice.** Lint and both test runs must pass, with no errors in the server log.
 6. **Commit in small chunks**, one per logical change, and push after each. Use the commit format below.
-7. **Open a pull request** into the default branch and describe what changed and how you tested it.
+7. **Open a pull request** into the default branch and describe what changed and how you tested it. GitHub Actions (`.github/workflows/ci.yml`) runs lint and the test suite against a fresh server on every push and pull request.
 
 ### Database changes
 
