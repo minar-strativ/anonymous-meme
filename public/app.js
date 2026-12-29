@@ -1,6 +1,8 @@
 const $ = (sel) => document.querySelector(sel);
 const EMOJIS = ['😂', '👍', '❤️', '🔥', '💀'];
 let me = null;
+// nickname#tag keeps two people with the same nickname apart
+const who = (u) => `${u.nickname}#${u.tag}`;
 let authMode = 'login';
 
 // Tiny DOM helper. Text always goes through textContent, so user input can't inject HTML.
@@ -25,7 +27,7 @@ async function api(method, path, body) {
 }
 
 function render() {
-  $('#who-name').textContent = me ? `Hi, ${me.nickname}` : '';
+  $('#who-name').textContent = me ? `Hi, ${who(me)}` : '';
   $('#login-btn').hidden = !!me;
   $('#register-btn').hidden = !!me;
   $('#logout-btn').hidden = !me;
@@ -64,7 +66,7 @@ function renderMeme(m) {
   });
 
   return el('article', { className: 'meme' },
-    el('div', { className: 'meta', textContent: `${m.nickname} · ${new Date(m.created).toLocaleString()}` }),
+    el('div', { className: 'meta', textContent: `${who(m)} · ${new Date(m.created).toLocaleString()}` }),
     m.caption ? el('p', { className: 'caption', textContent: m.caption }) : '',
     el('img', { src: m.file, alt: m.caption || 'meme', loading: 'lazy' }),
     el('div', { className: 'actions' }, reactBar, toggle),
@@ -90,7 +92,7 @@ async function loadComments(id, box, toggle) {
     },
   });
   box.replaceChildren(
-    ...list.map((c) => el('p', {}, el('b', { textContent: c.nickname }), ` ${c.body}`)),
+    ...list.map((c) => el('p', {}, el('b', { textContent: who(c) }), ` ${c.body}`)),
     el('div', { className: 'comment-form' }, input, send),
   );
 }
