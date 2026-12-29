@@ -900,3 +900,8 @@ main:focus { outline: none; }
 .create-foot input[name=caption] { grid-column: 1 / -1; border: 0; outline: 0; background: transparent; box-shadow: none; font: inherit; padding: 6px 0; min-width: 0; color: inherit; }
 .create-foot .btn { margin: 0; }
 .create-foot button.primary { grid-column: 4; }
+
+/* ==== post composer docked at the bottom of the channel, like Slack's message box ==== */
+.composer-dock { position: sticky; bottom: 0; z-index: 5; margin-top: 16px; padding: 12px 16px; box-shadow: 0 -6px 16px rgba(0,0,0,.06); max-height: 70vh; overflow-y: auto; }
+.composer-dock .create-head { margin-bottom: 4px; }
+.composer-dock .create-hint { margin-bottom: 8px; }

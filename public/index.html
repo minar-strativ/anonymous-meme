@@ -50,7 +50,18 @@
 
   <main class="layout" id="main" tabindex="-1" aria-labelledby="channel-title">
     <header class="channel-head"><span class="channel-name" id="channel-title" role="heading" aria-level="1"># privatekotha</span></header>
-    <section id="upload-box" class="card create" hidden>
+
+    <div id="filter" class="filter" hidden></div>
+
+    <button id="new-banner" class="new-banner" hidden>New posts. Click to refresh</button>
+    <div id="feed" aria-label="Memes"></div>
+
+    <nav class="pager" aria-label="Pages">
+      <button id="prev" class="btn ghost">‹ Prev</button>
+      <span id="page-info" aria-live="polite"></span>
+      <button id="next" class="btn ghost">Next ›</button>
+    </nav>
+    <section id="upload-box" class="card create composer-dock" aria-label="Post a meme" hidden>
       <form id="upload">
         <div class="create-head" role="heading" aria-level="2">Post a meme</div>
         <p class="create-hint">Add a title, an image or a GIF. Any one is enough, then press Post.</p>
@@ -75,17 +86,6 @@
         <div id="gif-grid" class="gif-grid"></div>
       </div>
     </section>
-
-    <div id="filter" class="filter" hidden></div>
-
-    <button id="new-banner" class="new-banner" hidden>New posts. Click to refresh</button>
-    <div id="feed" aria-label="Memes"></div>
-
-    <nav class="pager" aria-label="Pages">
-      <button id="prev" class="btn ghost">‹ Prev</button>
-      <span id="page-info" aria-live="polite"></span>
-      <button id="next" class="btn ghost">Next ›</button>
-    </nav>
   </main>
   <aside id="thread-panel" class="thread-panel" aria-label="Thread" hidden>
     <header class="thread-head">
