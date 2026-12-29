@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Strativ Meme Forum</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Strativ Meme Forum</h1>
+    <div class="who">
+      <span id="who-name"></span>
+      <button id="login-btn">Log in</button>
+      <button id="register-btn">Register</button>
+      <button id="logout-btn" hidden>Log out</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="upload-box" hidden>
+      <form id="upload">
+        <input type="file" name="image" accept="image/jpeg,image/png,image/gif,image/webp" required>
+        <input type="text" name="caption" maxlength="200" placeholder="Caption (optional)">
+        <button>Post meme</button>
+      </form>
+    </section>
+
+    <div class="bar">
+      <label>Sort
+        <select id="sort">
+          <option value="new">Newest</option>
+          <option value="top">Most reactions</option>
+        </select>
+      </label>
+    </div>
+
+    <div id="feed"></div>
+  </main>
+
+  <dialog id="auth">
+    <form id="auth-form">
+      <h2 id="auth-title"></h2>
+      <input type="text" name="nickname" placeholder="Nickname (shown to others)" maxlength="30">
+      <input type="text" name="userId" placeholder="User ID (3-20: a-z, 0-9, _)" maxlength="20" autocomplete="username" required>
+      <input type="password" name="password" placeholder="Password (min 6)" maxlength="200" autocomplete="current-password" required>
+      <p class="err" id="auth-err"></p>
+      <div class="row">
+        <button>Submit</button>
+        <button type="button" id="auth-switch"></button>
+        <button type="button" id="auth-close">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
