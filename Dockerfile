@@ -11,7 +11,10 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-COPY server.js create-admin.js ./
+# ffmpeg re-encodes uploaded videos (media.js). The server turns video off if it's missing.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+
+COPY server.js media.js create-admin.js ./
 COPY public ./public
 
 # Data and uploads live in volumes (see docker-compose.yml). The app runs as the unprivileged "node" user.

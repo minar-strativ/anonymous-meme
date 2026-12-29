@@ -1,11 +1,13 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const express = require('express');
 const multer = require('multer');
 const sharp = require('sharp');
+const media = require('./media');
 const { rateLimit } = require('express-rate-limit');
 
 const PORT = process.env.PORT || 3000;
@@ -26,6 +28,12 @@ const PAGE_SIZE = 10;
 const COMMENT_PAGE = 20;
 const IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 const SHARP_EXT = { jpeg: '.jpg', png: '.png', gif: '.gif', webp: '.webp' };
+// Posts can also be short videos: re-encoded to MP4 by ffmpeg (see media.js). Off if ffmpeg is missing.
+const VIDEO_MIME = new Set(['video/mp4', 'video/webm']);
+const MAX_VIDEO = 25 * 1024 * 1024;
+const MAX_IMAGE = 5 * 1024 * 1024;
+const MAX_VIDEOS_PER_HOUR = 10;
+const VIDEO_OK = media.videoAvailable();
 const SESSION_MS = 30 * 864e5;
 const LOCK_MS = 15 * 60e3;
 const LOCK_AFTER = 5;
@@ -192,7 +200,41 @@ const imageUpload = (fields) => multer({
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields, parts: fields + 1, fieldSize: 2048, fieldNameSize: 100 },
   fileFilter: (req, file, cb) => cb(null, IMAGE_MIME.has(file.mimetype)),
 });
-const upload = imageUpload(2); // caption and gifUrl
+// Posts take an image, a short video, or a GIF URL, plus a caption. Videos are held in memory (25 MB) and checked before anything is saved.
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_VIDEO, files: 1, fields: 2, parts: 3, fieldSize: 2048, fieldNameSize: 100 },
+  fileFilter: (req, file, cb) => cb(null, IMAGE_MIME.has(file.mimetype) || VIDEO_MIME.has(file.mimetype)),
+});
+// "At most `max` of this in the last `windowMs`, per key". Videos cost a transcode each.
+const recentUse = new Map();
+function allow(key, max, windowMs) {
+  const t = Date.now();
+  const recent = (recentUse.get(key) ?? []).filter((x) => t - x < windowMs);
+  const ok = recent.length < max;
+  if (ok) recent.push(t);
+  if (recent.length) recentUse.set(key, recent); else recentUse.delete(key);
+  return ok;
+}
+const allowVideo = (uid) => allow(`video-${uid}`, MAX_VIDEOS_PER_HOUR, 36e5);
+// Checks the video is real and short, then re-encodes it (which strips metadata). Returns { file } or { error }.
+async function saveVideo(buffer) {
+  const tmp = path.join(os.tmpdir(), `pk-${crypto.randomBytes(12).toString('hex')}`);
+  await fs.promises.writeFile(tmp, buffer);
+  try {
+    const probe = await media.probeVideo(tmp);
+    if (!probe.ok) return { error: probe.error };
+    const file = crypto.randomBytes(16).toString('hex') + '.mp4';
+    const out = path.join(UPLOAD_DIR, file);
+    if (!(await media.inLine(() => media.transcodeVideo(tmp, out, probe.format)))) {
+      await removeUploads([file]);
+      return { error: 'Could not process that video' };
+    }
+    return { file };
+  } finally {
+    fs.promises.unlink(tmp).catch(() => {});
+  }
+}
 const commentUpload = imageUpload(3); // body, parentId and gifUrl
 
 const app = express();
@@ -403,14 +445,21 @@ app.post('/api/memes', requireUser, upload.single('image'), async (req, res) => 
   // A post needs a title, an image, or both. An image-only post stores an empty caption.
   const caption = String(req.body?.caption ?? '').trim().slice(0, 200);
   let filename = '';
-  if (req.file) {
+  if (req.file && VIDEO_MIME.has(req.file.mimetype)) {
+    if (!VIDEO_OK) return res.status(503).json({ error: "Video isn't available on this server" });
+    if (!allowVideo(req.user.id)) return res.status(429).json({ error: `You can post ${MAX_VIDEOS_PER_HOUR} videos an hour, try again later` });
+    const made = await saveVideo(req.file.buffer);
+    if (!made.file) return res.status(400).json({ error: made.error });
+    filename = made.file;
+  } else if (req.file) {
+    if (req.file.size > MAX_IMAGE) return res.status(400).json({ error: 'Images can be up to 5 MB' });
     filename = await saveImage(req.file.buffer);
     if (!filename) return res.status(400).json({ error: 'That file is not a valid image' });
   } else if (req.body?.gifUrl) {
     filename = await saveRemoteGif(String(req.body.gifUrl));
     if (!filename) return res.status(400).json({ error: 'That GIF could not be added. Pick another one.' });
   }
-  if (!caption && !filename) return res.status(400).json({ error: 'Write a title or attach an image' });
+  if (!caption && !filename) return res.status(400).json({ error: 'Write a title or attach an image or video' });
   const r = db.prepare('INSERT INTO memes (uid, caption, file, created) VALUES (?, ?, ?, ?)')
     .run(req.user.id, caption, filename, now());
   res.json({ id: Number(r.lastInsertRowid) });
@@ -679,7 +728,7 @@ app.delete('/api/emojis/:name', requireUser, async (req, res) => {
 });
 
 // Shared settings the frontend needs, so the emoji list and page size live only here.
-app.get('/api/config', (req, res) => res.json({ emojis: EMOJIS, emojiData: EMOJI_DATA, pageSize: PAGE_SIZE }));
+app.get('/api/config', (req, res) => res.json({ emojis: EMOJIS, emojiData: EMOJI_DATA, pageSize: PAGE_SIZE, video: VIDEO_OK }));
 
 // ---- moderation: authors and admins can delete; files go with the rows that use them ----
 app.delete('/api/memes/:id', requireUser, async (req, res) => {

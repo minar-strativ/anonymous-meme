@@ -84,6 +84,11 @@ const showError = (msg) => showToast(msg, 'error');
 const notify = (msg) => showToast(msg, 'ok');
 const MAX_UPLOAD = 5 * 1024 * 1024;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+const VIDEO_TYPES = ['video/mp4', 'video/webm'];
+const MAX_VIDEO_UPLOAD = 25 * 1024 * 1024;
+// The largest file this form accepts for a file's type. The server checks the same limits.
+const fileLimit = (f) => (f.type.startsWith('video/') ? MAX_VIDEO_UPLOAD : MAX_UPLOAD);
+const limitText = (f) => (f.type.startsWith('video/') ? '25 MB' : '5 MB');
 
 // Upload with progress. fetch() can't report upload progress, so this uses XMLHttpRequest.
 function uploadWithProgress(path, form, onProgress) {
@@ -463,7 +468,9 @@ function renderMeme(m) {
   return el('article', { className: 'meme', 'data-id': String(m.id) },
     el('div', { className: 'meme-head' }, avatar(m), el('div', { className: 'who-line' }, authorLink(m), timeNode(m.created), modButton(m))),
     m.caption ? el('h3', { className: 'caption' }, ...bodyNodes(m.caption)) : '',
-    m.file ? mediaImg(m.file, m.caption || 'Meme posted without a title', '', m.caption || 'image') : '',
+    m.file && m.file.endsWith('.mp4')
+      ? el('video', { className: 'meme-video', src: m.file, controls: true, playsInline: true, preload: 'metadata', 'aria-label': m.caption || 'Video posted without a title' })
+      : m.file ? mediaImg(m.file, m.caption || 'Meme posted without a title', '', m.caption || 'image') : '',
     el('div', { className: 'actions' }, reactBar, toggle, m.can_delete ? deleteButton(() => removeMeme(m.id), 'post') : ''),
   );
 }
@@ -1006,7 +1013,16 @@ $('#logout-btn').onclick = async () => {
   await loadFeed();
 };
 
-const DROP_TEXT = 'Add an image or drop one here (optional, jpg, png, gif or webp, max 5 MB)';
+let DROP_TEXT = 'Add an image or drop one here (optional, jpg, png, gif or webp, max 5 MB)';
+let VIDEO_ON = false;
+// The server says whether it can handle video. Only then does the form offer video files.
+api('GET', '/api/config').then((cfg) => {
+  VIDEO_ON = Boolean(cfg.video);
+  if (!VIDEO_ON) return;
+  fileInput.accept = [...IMAGE_TYPES, ...VIDEO_TYPES].join(',');
+  DROP_TEXT = 'Add an image or video, or drop one here (optional, jpg, png, gif, webp, mp4 or webm; images 5 MB, videos 25 MB)';
+  $('#drop-label').textContent = DROP_TEXT;
+}).catch(() => {});
 const fileInput = $('#upload input[type=file]');
 const dropZone = $('#upload label.drop');
 fileInput.onchange = (e) => {
@@ -1014,8 +1030,9 @@ fileInput.onchange = (e) => {
   if (f && pickedGif) { pickedGif = null; paintPickedGif(); } // a file replaces a GIF
   const label = $('#drop-label');
   let problem = '';
-  if (f && f.size > MAX_UPLOAD) problem = `${f.name} is over 5 MB. Choose a smaller image.`;
-  else if (f && !IMAGE_TYPES.includes(f.type)) problem = `${f.name} isn't a jpg, png, gif or webp image.`;
+  const allowed = VIDEO_ON ? [...IMAGE_TYPES, ...VIDEO_TYPES] : IMAGE_TYPES;
+  if (f && f.size > fileLimit(f)) problem = `${f.name} is over ${limitText(f)}. Choose a smaller file.`;
+  else if (f && !allowed.includes(f.type)) problem = `${f.name} isn't a file this form accepts.`;
   if (problem) {
     fileInput.value = ''; // refuse it now, so Post can't send it
     label.textContent = problem;
@@ -1041,7 +1058,7 @@ function showDropPreview(f) {
   const x = el('button', { type: 'button', className: 'drop-clear', textContent: '✕', 'aria-label': 'Remove image',
     onclick: (e) => { e.preventDefault(); e.stopPropagation(); fileInput.value = ''; fileInput.onchange({ target: fileInput }); } });
   dropZone.append(el('span', { className: 'drop-preview' },
-    el('img', { className: 'thumb', src: dropThumbUrl, alt: '' }),
+    f.type.startsWith('video/') ? el('span', { className: 'thumb video-thumb', textContent: '▶', 'aria-hidden': 'true' }) : el('img', { className: 'thumb', src: dropThumbUrl, alt: '' }),
     el('span', { className: 'drop-meta', textContent: `${f.name} · ${kb}` }), x));
 }
 
@@ -1124,7 +1141,7 @@ $('#gif-q').oninput = (e) => {
 $('#upload').onsubmit = async (e) => {
   e.preventDefault();
   const picked = e.target.image.files[0];
-  if (picked && picked.size > MAX_UPLOAD) { showError('That image is over 5 MB. Choose a smaller one.'); return; }
+  if (picked && picked.size > fileLimit(picked)) { showError(`That file is over ${limitText(picked)}. Choose a smaller one.`); return; }
   if (!picked && !pickedGif && !e.target.caption.value.trim()) { showError('Write a title or add an image first.'); return; }
   const bar = $('#upload-progress');
   // The first button in the form is the emoji button, so select Post by its class.

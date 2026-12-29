@@ -886,3 +886,7 @@ main:focus { outline: none; }
 .gif-title { font-size: 14px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gif-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .gif-picked { justify-content: flex-start; text-align: left; }
+
+/* ==== video posts: a player in the same place as a picture, and a video icon in the form preview ==== */
+.meme > .meme-video { display: block; width: min(100%, 560px); max-width: calc(100% - 46px); margin: 4px 0 0 46px; border-radius: 8px; background: #000; }
+.thumb.video-thumb { display: inline-grid; place-items: center; width: 56px; height: 56px; border-radius: 8px; background: #2a2622; color: #fff; font-size: 18px; }

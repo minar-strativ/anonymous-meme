@@ -304,6 +304,6 @@ This is built for an internal trial. Before exposing it outside the office, add:
 - Notifications show only the newest 30; older ones drop off the panel
 - Registration reveals whether a user ID is taken (the response says so). Rate limiting slows bulk probing but doesn't prevent it
 - An attacker can lock a known user ID by failing 5 times. The account owner waits 15 minutes
-- Video uploads aren't supported yet (images only)
+- Videos: a post can include a short video (up to 30 seconds, 25 MB). ffmpeg re-encodes it to MP4. The Docker image includes ffmpeg; without it, video is turned off.
 - Custom emoji names are first come, first served, and an emoji can be deleted by its author at any time, which also removes the reactions that used it
 - Deleted IDs can be reused. SQLite reuses the highest ID after a delete. Permissions and the same-meme reply check still apply to each row, so a stale link can't cross posts, but a very old link could point at a new item
