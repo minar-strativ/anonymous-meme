@@ -565,11 +565,20 @@ app.post('/api/emojis', requireUser, emojiUpload.single('image'), async (req, re
   if (db.prepare('SELECT 1 FROM custom_emojis WHERE name = ?').get(name)) return res.status(409).json({ error: 'That name is taken' });
   const file = await saveEmoji(req.file.buffer);
   if (!file) return res.status(400).json({ error: 'That file is not a valid image' });
+  // The caps are enforced by the insert itself. Checking above, before the image was processed, isn't enough:
+  // a burst of parallel uploads could all pass that check. One statement counts and inserts together.
+  let added;
   try {
-    db.prepare('INSERT INTO custom_emojis (name, file, uid, created) VALUES (?, ?, ?, ?)').run(name, file, req.user.id, now());
+    added = db.prepare(`INSERT INTO custom_emojis (name, file, uid, created)
+      SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM custom_emojis) < ? AND (SELECT COUNT(*) FROM custom_emojis WHERE uid = ?) < ?`)
+      .run(name, file, req.user.id, now(), MAX_EMOJIS, req.user.id, MAX_EMOJIS_PER_USER).changes;
   } catch {
     await removeUploads([file]); // someone took the name while the image was being processed
     return res.status(409).json({ error: 'That name is taken' });
+  }
+  if (!added) {
+    await removeUploads([file]);
+    return res.status(400).json({ error: 'The emoji list is full, or you have reached your limit' });
   }
   res.json({ ok: true, name });
 });

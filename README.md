@@ -107,7 +107,7 @@ npm start
 npm test
 ```
 
-Expected output ends with `49/49 passed` (with the admin test enabled; one fewer, plus a skipped line, without it). The tests create their own uniquely named users, memes and comments, so you can run them more than once.
+Expected output ends with `50/50 passed` (with the admin test enabled; one fewer, plus a skipped line, without it). The tests create their own uniquely named users, memes and comments, so you can run them more than once.
 
 Things to know:
 

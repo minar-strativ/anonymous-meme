@@ -567,6 +567,18 @@ test('emojis: deleting one removes its file and its reactions; only the owner ca
   assert.equal((await call('PUT', `/api/memes/${memeId}/react`, { body: { emoji: code }, cookie: aliceCookie })).status, 400, 'a deleted emoji can no longer be used');
 });
 
+test('emojis: a burst of parallel uploads cannot get past the per-person cap', async () => {
+  const ok = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#555' } }).png().toBuffer();
+  const r = await call('POST', '/api/register', { body: { nickname: 'Burst', userId: `burst_${suffix}`.slice(0, 20), password: 'secret-pass-1' } });
+  const results = await Promise.all(Array.from({ length: 40 }, (_, i) =>
+    call('POST', '/api/emojis', { form: emojiForm(`b${i}_${suffix}`, ok), cookie: r.cookie })));
+  const made = results.filter((x) => x.status === 200).length;
+  const mine = (await call('GET', '/api/emojis', { cookie: r.cookie })).data.custom.filter((e) => e.can_delete && e.name.endsWith(`_${suffix}`) && e.name.startsWith('b'));
+  assert.equal(made, 30, `${made} succeeded`);
+  assert.equal(mine.length, 30, `${mine.length} stored`);
+  for (const e of mine) await call('DELETE', `/api/emojis/${e.name}`, { cookie: r.cookie });
+});
+
 test('emojis: one person can add 30, not 31', async () => {
   const ok = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#999' } }).png().toBuffer();
   const r = await call('POST', '/api/register', { body: { nickname: 'Collector', userId: `coll_${suffix}`.slice(0, 20), password: 'secret-pass-1' } });
