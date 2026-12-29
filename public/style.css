@@ -859,3 +859,15 @@ main:focus { outline: none; }
 /* ==== post separators: a faint rule under each post, so where one ends and the next starts is clear ==== */
 .meme { border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent); }
 .meme:last-child { border-bottom-color: transparent; }
+
+/* ==== GIF grid: each tile is its own 4:3 box, and its image fills that box (no overlap) ==== */
+.gif-grid { grid-auto-rows: max-content; }
+.gif-tile { position: relative; display: block; width: 100%; height: auto; overflow: hidden; }
+.gif-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* ==== comment attachment row: a file or GIF preview with its own line, under the input ==== */
+.comment-attached { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 6px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.comment-attached .attach-name { flex: 1; min-width: 0; max-width: none; font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 10px; }
+.comment-attached .attach-name .thumb { width: 56px; height: 42px; margin: 0; border-radius: 6px; object-fit: cover; flex: none; }
+.comment-attached .attach-name:not(:has(.thumb)) { display: none; }
+.comment-attached .attach-clear { flex: none; }

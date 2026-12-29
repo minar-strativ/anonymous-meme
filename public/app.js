@@ -548,6 +548,8 @@ function composer(placeholder, onSend, disabled = !me) {
     gifBtn.setAttribute('aria-expanded', String(!gifPanel.panel.hidden));
     if (!gifPanel.panel.hidden) gifPanel.focus();
   };
+  // The attachment gets its own row under the input, so the preview has room for a readable title.
+  const attached = el('div', { className: 'comment-attached', hidden: true });
   const clear = el('button', { className: 'attach-clear', textContent: '✕', 'aria-label': 'Remove attachment', hidden: true,
     onclick: () => { gif = null; file.value = ''; paintPicked(); } });
   function paintPicked() {
@@ -559,6 +561,8 @@ function composer(placeholder, onSend, disabled = !me) {
     else if (gif) picked.replaceChildren(el('img', { className: 'thumb', src: gif.preview, alt: '' }), `GIF: ${gif.title || 'untitled'}`);
     else picked.replaceChildren();
     clear.hidden = !(f || gif);
+    attached.hidden = !(f || gif);
+    attached.replaceChildren(picked, clear);
     attachText.textContent = f ? 'Change image' : 'Add image';
   }
   file.onchange = paintPicked;
@@ -570,7 +574,8 @@ function composer(placeholder, onSend, disabled = !me) {
   // Enter sends too, except while an input method (IME) is still composing a character.
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (!send.disabled) send.click(); } });
   return el('div', { className: 'comment-composer' },
-    el('div', { className: 'comment-form' }, input, emojiBtn, attach, gifBtn, picked, clear, send),
+    el('div', { className: 'comment-form' }, input, emojiBtn, attach, gifBtn, send),
+    attached,
     gifPanel.panel);
 }
 
