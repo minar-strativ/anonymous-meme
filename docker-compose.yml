@@ -8,11 +8,15 @@ services:
         required: false  # GIPHY_API_KEY lives here
     volumes:
       - ./data:/app/data        # the SQLite database (forum.db)
-      - ./uploads:/app/uploads  # uploaded images
+      - uploads:/app/uploads    # images and avatars, in the privatekotha-uploads Docker volume
     networks:
       - proxy
     ports:
       - "8095:3000"  # http://localhost:8095. Caddy uses privatekotha:3000 over the proxy network.
+
+volumes:
+  uploads:
+    name: privatekotha-uploads
 
 networks:
   proxy:

@@ -70,9 +70,14 @@ The project ships a `Dockerfile` and `docker-compose.yml`. The container listens
 
 6. Follow the logs: `docker compose logs -f privatekotha`
 
-Data lives in `./data` (`forum.db`) and `./uploads` (images, including `uploads/avatars`). Back up both folders.
+The database lives in `./data` (`forum.db`). Images and profile pictures live in the Docker volume `privatekotha-uploads` (`avatars` is inside it). Back up both.
 
-To move an existing local database: stop the server, copy `forum.db` into `./data/` and the `uploads` folder into `./uploads/`.
+To move an existing setup: stop the app, copy `forum.db` into `./data/`, then copy the old uploads folder into the volume:
+
+```bash
+docker volume create privatekotha-uploads
+docker run --rm -v privatekotha-uploads:/dst -v "$PWD/uploads":/src:ro busybox sh -c 'cp -a /src/. /dst/ && chown -R 1000:1000 /dst'
+```
 
 The container and service are named `privatekotha`, like the other services on the proxy network. Caddy uses `privatekotha:3000`.
 
@@ -95,7 +100,7 @@ Open http://localhost:3000 in your browser.
 The first start creates two things next to the code. Both are gitignored:
 
 - `forum.db`: the SQLite database
-- `uploads/`: uploaded images (memes, comments, emojis; profile pictures are in `uploads/avatars`)
+- Uploads (memes, comments, emojis and profile pictures in `avatars/`) are in the Docker volume `privatekotha-uploads`
 
 Upgrading from an older checkout: the first start migrates the database automatically. Existing users keep their accounts and get a tag. Everyone is logged out once, because old sessions have no expiry. Nicknames containing `#` have it removed.
 
@@ -126,6 +131,15 @@ rm -rf forum.db forum.db-shm forum.db-wal uploads
 ```
 
 The next `npm start` creates an empty board.
+
+With Docker, back up the uploads volume into `./backup`:
+
+```bash
+mkdir -p backup
+docker run --rm -v privatekotha-uploads:/src:ro -v "$PWD/backup":/dst busybox tar czf /dst/uploads-$(date +%F).tar.gz -C /src .
+```
+
+To reset a Docker install, stop it and remove the volume: `docker compose down && docker volume rm privatekotha-uploads`.
 
 ## Running the tests
 
